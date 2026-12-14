@@ -14,6 +14,7 @@ import html
 import json
 import re
 import sys
+import webbrowser
 from pathlib import Path
 
 
@@ -1154,6 +1155,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="Render live HTML dashboard for agent-iter-craft")
     ap.add_argument("--dir", required=True, help="Experiment directory containing ledger.json / personas / *review*.json")
     ap.add_argument("--out", default=None, help="Output HTML path (default: <dir>/dashboard.html)")
+    ap.add_argument("--open", action="store_true", help="Open dashboard.html in the default browser (use once at kickoff so it is never buried in chat)")
     args = ap.parse_args()
 
     exp_dir = Path(args.dir).resolve()
@@ -1175,6 +1177,11 @@ def main() -> int:
 
     out_path = Path(args.out).resolve() if args.out else (exp_dir / "dashboard.html")
     out_path.write_text(rendered, encoding="utf-8")
+    if args.open:
+        try:
+            webbrowser.open(out_path.as_uri())
+        except Exception:
+            pass
     print(
         f"DASHBOARD: PASS — rounds={len(payload['rounds'])}, personas={len(payload['personas'])}, "
         f"reviews={len(payload['reviews'])}, file://{out_path}"
