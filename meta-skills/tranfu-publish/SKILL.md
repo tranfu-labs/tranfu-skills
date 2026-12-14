@@ -2,10 +2,10 @@
 name: tranfu-publish
 display_name: TranFu Skill Publish
 display_name_zh: TranFu Skill 发布
-description: 当用户说"发布本地 skill X 到公司库 / 推荐这个外部 skill (URL) 到公司库 / 把当前 skill 提到 tranfu-skills / 给公司库 X 加使用案例"时, 按 templates/ 起草全部内容 (frontmatter / README §同类对比 / README §使用技巧 / case-file / PR title+body) 后自动切分支 / commit / push / gh pr create —— 触发即视为发布意图, 不再等用户二次确认。不接 search / 装 / 列 / 更新 / 卸载意图 (那走 tranfu-router skill)。
-version: 0.4.0
+description: 当用户说"发布本地 skill X 到公司库 / 同步或更新本地 skill X 到公司库 / 推荐这个外部 skill (URL) 到公司库 / 把当前 skill 提到 tranfu-skills / 给公司库 X 加使用案例"时, 按 templates/ 起草全部内容或运行 scripts/sync-own-skill.mjs 全量同步后自动切新分支 / validate / commit / push / gh pr create —— 触发即视为发布意图, 不再等用户二次确认。不接 search / 装 / 列 / 更新已装包 / 卸载意图 (那走 tranfu-router skill)。
+version: 0.5.0
 author: aquarius-wing
-updated_at: 2026-07-10
+updated_at: 2026-12-14
 origin: meta
 type: meta
 ---
@@ -20,7 +20,8 @@ type: meta
 
 | 用户说 | path | 产物 |
 |---|---|---|
-| "发布本地 skill X 到公司库" | **own** | `own-skills/<name>/{SKILL.md, README.md, ...}` |
+| "发布本地 skill X 到公司库"（库内尚无 `own-skills/<name>/`） | **own** | `own-skills/<name>/{SKILL.md, README.md, README.zh.md, agents/, assets/, ...}` |
+| "同步 / 更新本地 skill X 到公司库"（库内已有 `own-skills/<name>/`） | **update-own** | 调 `scripts/sync-own-skill.mjs` 全量同步正文与子目录、保留 `README/agents/assets` 并自动升版本 |
 | "推荐这个外部 skill (https://...) 到公司库" / "把这个 skill 推到公司库" | **external** | `external-skills/<name>/{SKILL.md(薄指针), README.md}`, skill body 不进库 |
 | "给公司库 X 加使用案例 / 补一个用法" | **case** | 在 `<own\|external>-skills/<name>/cases/<recommender>.md` 追加 / 新建 |
 
@@ -71,7 +72,7 @@ README 的 `## 同类 Skill 对比` / `## 使用技巧` 段名照 templates/ 保
 **$REPO** = 公司库本地 clone path。优先级: ① 用户原话 → ② cwd 含 `.git` 且 origin 指向 `tranfu-skills` → ③ `~/work/tranfu-skills` → ④ 找不到则提示 `gh repo clone tranfu-labs/tranfu-skills ~/work/tranfu-skills` 再回来。
 
 **$SRC** = 本地 skill 源:
-- **own**: 用户本地目录 (原话 / `find ~/.claude/skills -name <name>`)
+- **own / update-own**: 用户本地目录（原话路径，或依次查找 `~/.agents/skills/<name>`、`~/.claude/skills/<name>`、`~/.codex/skills/<name>`）。若 `$REPO/own-skills/<name>/SKILL.md` 已存在，自动路由为 **update-own**！
 - **external**: 不需本地拷贝, `WebFetch` 验 source_url HTTP 200 (**非 200 / WebFetch 失败 → 报错中止, 不写 external 目录、不开 PR**), `gh api repos/<owner>/<repo>/contents` 检 multi-skill
 - **case**: 即公司库内已有 skill path, e.g. `$REPO/external-skills/<name>/`
 
@@ -127,16 +128,19 @@ README 的 `## 同类 Skill 对比` / `## 使用技巧` 段名照 templates/ 保
 
 | path | 改动 | git add |
 |---|---|---|
-| own | `cp -r $SRC $REPO/own-skills/<name>/` (含 SKILL/README/cases/其他文件) | `own-skills/<name>/` |
+| own | `cp -r $SRC $REPO/own-skills/<name>/` (含 SKILL/README/agents/assets/其他文件) | `own-skills/<name>/` |
+| update-own | `node meta-skills/tranfu-publish/scripts/sync-own-skill.mjs --name <name> [--src $SRC]`（自动全量同步非元数据文件 + 保留 `tranfu` frontmatter 自动升 patch 版 + 更新 `updated_at`） | `own-skills/<name>/` |
 | external | 写 `$REPO/external-skills/<name>/{SKILL.md, README.md}` | `external-skills/<name>/` |
 | case | append/新建 `$REPO/<own\|external>-skills/<name>/cases/<recommender>.md` | 该 case 文件 |
 
 `index.json` **不手动 add/commit** —— CI 处理。
 
 步骤:
-1. 切分支: `cd $REPO && git checkout main && git pull --ff-only && git checkout -b skill/<name>` (多 skill: `skill/batch-<timestamp>`)
-2. 写文件 (上表)
-3. `git add <path> && git commit -m "skill: 加 <name> (<path>)"` (多 skill 多 commit)
+1. 切新分支（**严禁往已 squash merge 的旧分支 `skill/<name>` 继续推送**）：
+   `cd $REPO && git checkout main && git pull --ff-only origin main && git checkout -b <branch>`
+   - `own`: `skill/<name>`；`update-own`: `skill/<name>-v<newVersion去点>`（如 `skill/agent-iter-craft-v011`）；多 skill: `skill/batch-<timestamp>`
+2. 写文件 / 跑同步脚本（上表），并运行本地校验：`node scripts/validate-frontmatter.mjs && node scripts/validate-presentation-metadata.mjs && node scripts/validate-security.mjs`
+3. `git add <path> && git commit -m "skill: 加/更新 <name> (<path>)"` (多 skill 多 commit)
 4. `git push -u origin <branch>`
 5. 开 PR:
    ```bash
@@ -147,7 +151,7 @@ README 的 `## 同类 Skill 对比` / `## 使用技巧` 段名照 templates/ 保
    EOF
    )"
    ```
-6. 输出 PR URL。`gh` 失败 (auth / network) → 报错 + **不重试**。
+6. 输出 PR URL。`gh` 失败 (auth / network) → 报错、**不重试**，并直接附上 GitHub 一键开 PR 链接 `https://github.com/tranfu-labs/tranfu-skills/pull/new/<branch>` 与预填标题正文。
 
 ## Hard rules
 
