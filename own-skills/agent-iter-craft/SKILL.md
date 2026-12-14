@@ -7,7 +7,7 @@ description: >
   Shifts from human trial-and-error to an autonomous Agent loop guarded by framing checks, orthogonal SSR blind review, domain anti-slop catalogs, ML-style best-ckpt rollback & early stopping, live HTML dashboards, and SHA-256 tamper-proof gates.
   Use when a user wants to iteratively refine subjective quality across multiple rounds ("帮我迭代优化 X", "效果不好多试几轮").
   Do NOT trigger for single-shot explicit edits, pure Q&A, or tasks fully verified by existing unit tests alone.
-version: 0.1.0
+version: 0.1.1
 author: aquarius-wing
 updated_at: 2026-12-14
 origin: own
