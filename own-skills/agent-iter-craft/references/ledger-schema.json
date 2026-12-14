@@ -1,0 +1,81 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Agent Iter Craft Honest Experiment Ledger",
+  "type": "object",
+  "required": ["project", "best_checkpoint", "patience_counter", "rounds"],
+  "properties": {
+    "project": {
+      "type": "string",
+      "description": "Project or workflow name being iteratively optimized."
+    },
+    "best_checkpoint": {
+      "type": "string",
+      "description": "Round ID of the current best verified checkpoint (e.g. 'V0', 'V3')."
+    },
+    "patience_counter": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Consecutive rounds without a verified 'keep' improvement (triggers explore jump or early stopping)."
+    },
+    "rounds": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "round",
+          "base_checkpoint",
+          "hypothesis",
+          "single_change",
+          "corpus_split",
+          "verdict",
+          "metrics",
+          "reflection"
+        ],
+        "properties": {
+          "round": { "type": "string", "description": "Round identifier, e.g. V0, V1, V2." },
+          "base_checkpoint": { "type": "string", "description": "Checkpoint forked from (always best_checkpoint unless explicitly noted)." },
+          "hypothesis": { "type": "string", "description": "What failure this round targets and why the change should help." },
+          "prior_art_studied": {
+            "type": ["string", "null"],
+            "description": "Optional external paper, cross-domain paradigm, or top-tier real case studied to form this hypothesis (null if none needed)."
+          },
+          "single_change": { "type": "string", "description": "The single primary variable changed in this round (for clean ablation)." },
+          "randomness_injected": {
+            "type": ["string", "null"],
+            "description": "Optional new persona, critique lens, or external human benchmark added to break coupling (null if none needed)."
+          },
+          "corpus_split": {
+            "type": "object",
+            "properties": {
+              "dev": { "type": "array", "items": { "type": "string" } },
+              "val": { "type": "array", "items": { "type": "string" } },
+              "holdout": { "type": "array", "items": { "type": "string" } }
+            }
+          },
+          "verdict": {
+            "type": "string",
+            "enum": ["keep", "adjust", "discard", "ablate", "inconclusive"]
+          },
+          "rolled_back_to": {
+            "type": ["string", "null"],
+            "description": "If discarded/ablated, the best_checkpoint rolled back to."
+          },
+          "metrics": {
+            "type": "object",
+            "properties": {
+              "hard_gate_pass": { "type": "boolean" },
+              "ssr_mean": { "type": "number" },
+              "retention_end_pct": { "type": "number" },
+              "blind_vs_best": { "type": "string", "description": "e.g. '3-1 win', '1-2 loss', 'tie'" },
+              "blind_vs_human_benchmark": { "type": ["string", "null"] }
+            }
+          },
+          "reflection": {
+            "type": "string",
+            "description": "Honest post-mortem: strongest counter-evidence, new failure modes exposed, and emergent direction for next round."
+          }
+        }
+      }
+    }
+  }
+}

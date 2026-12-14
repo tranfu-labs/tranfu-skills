@@ -1,0 +1,6 @@
+interface:
+  display_name: "Agent 自主迭代协议"
+  short_description: "独立盲审、ML回滚、反Slop与实时看板驱动的Agent自主迭代闭环"
+  default_prompt: "使用 $agent-iter-craft 对当前产品或方案开展多轮自主迭代优化，并持续更新实时 HTML 看板。"
+  icon_small: "./assets/icon.svg"
+  icon_large: "./assets/icon.png"
