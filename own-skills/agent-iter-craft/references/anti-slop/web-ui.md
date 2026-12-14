@@ -18,7 +18,7 @@
 原生系统控件（`<select>` 弹出框、原生 `title` 气泡、`window.confirm/alert/prompt`）由操作系统合成器渲染在页面 DOM 之外，自动化截图**物理上看不见**，绝不能靠肉眼截图碰运气：
 - **禁止裸 `<select>`**：专业暗色/定制终端必须通过 `document.querySelectorAll('select').length === 0` 断言，全部改用自定义 DOM Portal 下拉组件（展开态才可被真实截屏验证，且无刺眼白边与系统蓝焦点框）。
 - **禁止原生阻断弹窗**：零 `window.confirm` / `alert` / `prompt`，危险操作一律用暗色内联两步确认或自定义 Modal。
-- **零基础缺陷**：`console_errors === 0`、`horizontal_overflow === false`、隐藏突兀的 `input[type="number"]` 原生上下箭头。
+- **零基础缺陷**：`console_errors === 0`、`horizontal_overflow === false`、隐藏突兀的 `input[type="number"]` 原生上下箭头；**固定高度顶栏/工具栏必须在 `1280×800` 与 `1440×900` + 动态按钮增多态下检查无文本意外折行或纵向裁切（`scrollHeight <= clientHeight + 2`）**。
 - **微交互就近反馈（Proximity Feedback）与诚实回执**：复制、收藏、快捷买卖等微操作必须在按钮**原位**即时反馈（如 `Copy` 切换为 `✓ 已复制`），禁止只靠数百像素外的角落 Toast 反馈且遮挡日志/表格；且禁止把后端 `rejected/denied` 误报为绿色成功提示。
 
 ## 4. 盲审重点检查动作（3 类强制截图 + 全 Tab 微交互 + 功能/视觉解耦）
