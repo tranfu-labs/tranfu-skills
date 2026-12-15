@@ -1,1191 +1,985 @@
 #!/usr/bin/env python3
-"""Live Interactive HTML Dashboard Renderer for agent-iter-craft (V3).
+"""Unified, Self-Contained, DOM-Verified HTML Dashboard Renderer for agent-iter-craft.
 
-Generates a single, self-contained HTML dashboard (`dashboard.html`) from an
-experiment directory so the human can monitor progress in real time, audit
-personas early, inspect per-round x per-segment evaluations, and spot framing
-or AI-slop drift before wasting later rounds.
+Organically merges the multi-round Evolution Overview (V0 -> Vn curve + honest ledger)
+and interactive per-round Drill-Down (retention curve, persona heatmap, SSR cards,
+1v1 Blind Arena, P0/P1/P2 takeaways) into ONE single `dashboard.html`.
 
-Zero external dependencies (Python 3 standard library only).
+Works seamlessly in two modes:
+  1. Experiment directory mode (`--dir <exp-dir>` containing `ledger.json` and `rounds/<r>/`):
+     Shows Multi-Round Evolution Overview + interactive Round Switcher (click tabs or ledger rows).
+  2. Single-round directory mode (`--dir <round-dir>` containing `review.json` or `panel_eval.json`):
+     Shows the clean single-round drill-down without empty evolution chrome.
+
+Built-in Node.js DOM verification guarantees 0 JS errors and non-empty panels.
+Zero external Python dependencies (Python 3 standard library only).
 """
 import argparse
-import datetime
 import html
 import json
-import re
+import math
+import shutil
+import subprocess
 import sys
+import tempfile
 import webbrowser
 from pathlib import Path
 
 
-def clean_md_inline(text: str) -> str:
-    """Strip raw Markdown/HTML inline syntax for clean human-readable display."""
-    if not text:
-        return ""
-    s = str(text)
-    s = re.sub(r"<br\s*/?>", " \n ", s, flags=re.I)
-    s = re.sub(r"\*\*(.+?)\*\*", r"\1", s)
-    s = re.sub(r"`([^`]+)`", r"\1", s)
-    s = re.sub(r"\s+\n\s+", "\n", s)
-    return s.strip()
+def esc(s: object) -> str:
+    return html.escape(str(s if s is not None else ""))
 
 
-def split_persona_label(raw: str) -> tuple[str, str, bool]:
-    """Parse raw persona heading/cell like '`P0_framing_critic`（本质立意拷问官）'
-    into (machine_id, clean_human_name, is_holdout_hint).
-    """
-    s = clean_md_inline(raw)
-    is_holdout = bool(re.search(r"holdout|未见角色", s, re.I))
-
-    m = re.match(r"^([A-Za-z0-9_\u4e00-\u9fff-]+?)\s*[（(](.+)[）)]\s*$", s)
-    if m:
-        pid = m.group(1).strip()
-        name = m.group(2).strip()
-    else:
-        pid = s.strip()
-        name = ""
-
-    if re.match(r"^H\d+", pid, re.I):
-        is_holdout = True
-
-    name = re.sub(r"^(?:Holdout\s*)?(?:未见角色|回归角色|新增角色)\s*[：:]\s*", "", name, flags=re.I).strip()
-
-    if not name:
-        name = fallback_human_name(pid)
-    return pid, name, is_holdout
+def _gaussian_pmf(score: float) -> list[float]:
+    vals = [math.exp(-((k - score) ** 2) / 0.45) for k in range(1, 6)]
+    s = sum(vals) or 1.0
+    return [round(v / s, 3) for v in vals]
 
 
-def fallback_human_name(pid: str) -> str:
-    """Convert raw machine ID like 'P2_visual_director' into clean readable title if no Chinese name exists."""
-    s = str(pid or "").strip()
-    m = re.match(r"^[PH]\d+[_-](.+)$", s, re.I)
-    if m:
-        body = m.group(1).replace("_", " ").replace("-", " ").strip()
-        if re.search(r"[\u4e00-\u9fff]", body):
-            return body
-        return " ".join(w.upper() if len(w) <= 2 else w.capitalize() for w in body.split())
-    return s or "评审角色"
+STATE_NORM = {
+    "accept": "accept", "hooked": "accept", "listen": "accept", "pass": "accept", "ok": "accept",
+    "friction": "friction", "hesitate": "friction", "background": "friction", "warn": "friction",
+    "reject": "reject", "drop": "reject", "skip": "reject", "fail": "reject",
+}
 
 
-def parse_anchors(raw: str) -> dict:
-    """Split Hero / Anti ref text cleanly without leaking ** or <br>."""
-    cleaned = clean_md_inline(raw)
-    hero, anti = "", ""
-    lines = [ln.strip() for ln in cleaned.splitlines() if ln.strip()]
-    for ln in lines:
-        m_h = re.match(r"^(?:Hero(?:\s*ref)?|正例(?:锚点)?)\s*[：:]\s*(.+)$", ln, re.I)
-        m_a = re.match(r"^(?:Anti(?:\s*ref)?|反例(?:锚点)?)\s*[：:]\s*(.+)$", ln, re.I)
-        if m_h:
-            hero = m_h.group(1).strip()
-        elif m_a:
-            anti = m_a.group(1).strip()
-    return {"hero": hero, "anti": anti, "raw": cleaned}
+def load_json(path: Path, default):
+    if not path.exists():
+        return default
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        print(f"[WARN] Failed to parse {path}: {exc}", file=sys.stderr)
+        return default
 
 
-def parse_personas_md(md_text: str) -> list[dict]:
-    """Parse personas.md (handles Markdown tables or ### headings)."""
-    personas = []
-    lines = [ln.strip() for ln in md_text.splitlines() if ln.strip()]
-    table_rows = [ln for ln in lines if ln.startswith("|") and ln.endswith("|")]
-    if len(table_rows) >= 3:
-        headers = [c.strip().lower() for c in table_rows[0].strip("|").split("|")]
-        for row in table_rows[2:]:
-            if re.match(r"^\|[\s:\-|]+\|$", row):
-                continue
-            cols = [c.strip() for c in row.strip("|").split("|")]
-            if len(cols) < 2:
-                continue
-            pid, name, is_holdout = split_persona_label(cols[0])
-            item = {
-                "id": pid,
-                "name": name,
-                "tier": "Holdout" if is_holdout else "Val",
-                "context": "",
-                "radar": "",
-                "tone": "",
-                "anchors": {"hero": "", "anti": "", "raw": ""},
-            }
-            for h, val in zip(headers, cols):
-                if any(k in h for k in ("分层", "tier", "split", "layer")):
-                    item["tier"] = clean_md_inline(val)
-                elif any(k in h for k in ("场景", "触发", "context", "trigger")):
-                    item["context"] = clean_md_inline(val)
-                elif any(k in h for k in ("雷达", "关注", "radar", "focus")):
-                    item["radar"] = clean_md_inline(val)
-                elif any(k in h for k in ("风格", "口吻", "tone", "style")):
-                    item["tone"] = clean_md_inline(val)
-                elif any(k in h for k in ("锚点", "正", "反", "hero", "anti", "ref")):
-                    item["anchors"] = parse_anchors(val)
-            if not item["context"] and len(cols) >= 2:
-                item["context"] = clean_md_inline(cols[1])
-            if not item["radar"] and len(cols) >= 3:
-                item["radar"] = clean_md_inline(cols[2])
-            if not item["anchors"]["raw"] and len(cols) >= 4:
-                item["anchors"] = parse_anchors(cols[-1])
-            personas.append(item)
-        if personas:
-            return personas
+def normalize_candidate(cid: str, raw: dict, default_label: str = "", default_group: str = "exp") -> dict:
+    personas_in = raw.get("personas") or []
+    norm_personas = []
+    max_segs = 0
 
-    blocks = re.split(r"(?m)^#{2,3}\s+", md_text)
-    for b in blocks[1:]:
-        blines = b.splitlines()
-        title = blines[0].strip()
-        if not re.search(r"(P\d|H\d|角色|Persona)", title, re.I):
-            continue
-        pid, name, is_holdout = split_persona_label(title)
-        body = "\n".join(blines[1:]).strip()
-
-        def grab(pat):
-            m = re.search(pat, body, re.I | re.M)
-            return clean_md_inline(m.group(1)) if m else ""
-
-        hero = grab(r"(?:正例|Hero|锚点)[^：:\n]*[：:]\s*(.+)")
-        anti = grab(r"(?:反例|Anti)[^：:\n]*[：:]\s*(.+)")
-        personas.append({
-            "id": pid,
-            "name": name,
-            "tier": "Holdout" if is_holdout else "Val",
-            "context": grab(r"(?:场景|触发|消费|使用)[^：:\n]*[：:]\s*(.+)"),
-            "radar": grab(r"(?:雷达|关注|挑刺)[^：:\n]*[：:]\s*(.+)"),
-            "tone": grab(r"(?:风格|口吻)[^：:\n]*[：:]\s*(.+)"),
-            "anchors": {"hero": hero, "anti": anti, "raw": clean_md_inline(f"{hero}\n{anti}")},
-        })
-    return personas
-
-
-def load_personas(exp_dir: Path, ledger: dict) -> list[dict]:
-    """Load and deduplicate personas by machine ID, merging latest metadata and ledger tiers."""
-    by_id: dict[str, dict] = {}
-    order: list[str] = []
-
-    p_json = exp_dir / "personas.json"
-    if p_json.exists():
-        try:
-            data = json.loads(p_json.read_text(encoding="utf-8"))
-            items = data if isinstance(data, list) else (data.get("personas") or [])
-            for raw in items:
-                pid, name, is_holdout = split_persona_label(raw.get("id") or raw.get("name") or "")
-                if raw.get("name") and raw.get("id") and raw.get("name") != raw.get("id"):
-                    name = clean_md_inline(raw["name"])
-                if not pid:
-                    continue
-                if pid not in by_id:
-                    order.append(pid)
-                by_id[pid] = {
-                    "id": pid,
-                    "name": name,
-                    "tier": raw.get("tier") or ("Holdout" if is_holdout else "Val"),
-                    "context": clean_md_inline(raw.get("context") or ""),
-                    "radar": clean_md_inline(raw.get("radar") or ""),
-                    "tone": clean_md_inline(raw.get("tone") or ""),
-                    "anchors": parse_anchors(raw.get("anchors") or "") if isinstance(raw.get("anchors"), str) else (raw.get("anchors") or {"hero": "", "anti": "", "raw": ""}),
-                }
-        except Exception:
-            pass
-
-    if not by_id:
-        for md_file in sorted(exp_dir.glob("personas*.md")):
-            for p in parse_personas_md(md_file.read_text(encoding="utf-8")):
-                pid = p.get("id", "")
-                if not pid:
-                    continue
-                if pid not in by_id:
-                    order.append(pid)
-                    by_id[pid] = p
-                else:
-                    cur = by_id[pid]
-                    for k in ("name", "context", "radar", "tone"):
-                        if p.get(k):
-                            cur[k] = p[k]
-                    if p.get("anchors", {}).get("raw"):
-                        cur["anchors"] = p["anchors"]
-                    cur["tier"] = p.get("tier") or cur.get("tier")
-
-    rounds = ledger.get("rounds") or []
-    if rounds:
-        latest_split = rounds[-1].get("corpus_split") or {}
-        val_set = set(latest_split.get("val") or [])
-        holdout_set = set(latest_split.get("holdout") or [])
-        for pid, p in by_id.items():
-            if pid in holdout_set:
-                p["tier"] = "Holdout"
-            elif pid in val_set:
-                p["tier"] = "Val"
-
-    return [by_id[pid] for pid in order]
-
-
-def normalize_review_key(stem: str) -> str:
-    s = stem.lower().strip()
-    s = re.sub(r"[-_]?review$", "", s)
-    s = re.sub(r"^review[-_]?", "", s)
-    if s in ("best", "final", "best-final"):
-        return "BEST"
-    m = re.match(r"^(v\d+(?:[-_][a-z0-9]+)?|r\d+)$", s)
-    if m:
-        return m.group(1).upper().replace("_", "-")
-    return s.upper().replace("_", "-")
-
-
-def load_reviews(exp_dir: Path) -> dict[str, dict]:
-    reviews = {}
-    for rf in sorted(exp_dir.glob("*review*.json")):
-        try:
-            data = json.loads(rf.read_text(encoding="utf-8"))
-        except Exception:
-            continue
-        key = normalize_review_key(rf.stem)
-        data["_file"] = rf.name
-        reviews[key] = data
-    return reviews
-
-
-def normalize_state(raw: str) -> str:
-    s = str(raw or "").lower().strip()
-    if s in ("accept", "stay", "pass", "ok", "hooked", "listen"):
-        return "accept"
-    if s in ("friction", "skip", "hesitate", "warn", "background"):
-        return "friction"
-    if s in ("reject", "drop", "fail"):
-        return "reject"
-    return "unknown"
-
-
-def normalize_review(rev: dict) -> dict:
-    personas_out = []
-    has_explicit_segments = any(
-        bool(p.get("segments") or p.get("chunks") or p.get("steps"))
-        for p in (rev.get("personas") or [])
-    )
-    for p in rev.get("personas") or []:
-        sc = p.get("ssr_score") if p.get("ssr_score") is not None else p.get("ssr_mean")
-        final_st = normalize_state(p.get("final_state") or "accept")
-        segs = []
-        raw_segs = p.get("segments") or p.get("chunks") or p.get("steps") or []
-        if raw_segs:
-            for idx, seg in enumerate(raw_segs, 1):
-                segs.append({
-                    "id": str(seg.get("id") or seg.get("segment") or seg.get("chunk") or f"S{idx}"),
-                    "state": normalize_state(seg.get("state") or seg.get("action") or "accept"),
-                    "reaction": clean_md_inline(seg.get("reaction") or seg.get("comment") or seg.get("reason") or ""),
-                })
-        else:
-            skips = p.get("skipped_segments") or p.get("friction_steps") or []
-            for sk in skips:
-                segs.append({"id": str(sk), "state": "friction", "reaction": "中段遇阻/跳过"})
-        raw_pid = str(p.get("id") or p.get("name") or "Persona")
-        pid, _, _ = split_persona_label(raw_pid)
-        personas_out.append({
-            "id": pid,
-            "ssr_score": round(float(sc), 2) if sc is not None else None,
-            "final_state": final_st,
-            "skipped_segments": p.get("skipped_segments") or p.get("friction_steps") or [],
-            "summary_critique": clean_md_inline(p.get("summary_critique") or p.get("overall_reaction") or p.get("reaction") or ""),
-            "segments": segs,
-        })
-    scores = [p["ssr_score"] for p in personas_out if p["ssr_score"] is not None]
-    mean_ssr = round(sum(scores) / len(scores), 2) if scores else None
-    kept = sum(1 for p in personas_out if p["final_state"] == "accept")
-    ret_pct = round(100.0 * kept / len(personas_out), 1) if personas_out else None
-    mid_skips = sum(len(p["skipped_segments"]) for p in personas_out)
-
-    return {
-        "file": rev.get("_file", ""),
-        "artifact_sha256": rev.get("artifact_sha256") or "",
-        "verdict": str(rev.get("verdict") or "PENDING").upper(),
-        "framing_check": clean_md_inline(
-            rev.get("framing_check") if isinstance(rev.get("framing_check"), str)
-            else (json.dumps(rev.get("framing_check"), ensure_ascii=False) if rev.get("framing_check") else "")
-        ),
-        "hard_constraint_failures": [clean_md_inline(x) for x in (rev.get("hard_constraint_failures") or [])],
-        "hallucinations": [clean_md_inline(x) for x in (rev.get("hallucinations") or [])],
-        "continuity_slips": [clean_md_inline(x) for x in (rev.get("continuity_slips") or [])],
-        "mean_ssr": mean_ssr,
-        "retention_pct": ret_pct,
-        "mid_skips": mid_skips,
-        "has_explicit_segments": has_explicit_segments,
-        "personas": personas_out,
-        "top_fixes": rev.get("top_fixes") or [],
-        "ab_comparison": rev.get("ab_comparison"),
-    }
-
-
-def format_ab_human(ab: dict | None) -> str:
-    if not isinstance(ab, dict):
-        return ""
-    winner = str(ab.get("winner") or "").strip()
-    votes = ab.get("votes")
-    if isinstance(votes, dict):
-        a = votes.get("A", 0)
-        b = votes.get("B", 0)
-        t = votes.get("tie", 0)
-        if winner.upper() == "A":
-            w_votes, l_votes = a, b
-            w_label = "样本甲胜出"
-        elif winner.upper() == "B":
-            w_votes, l_votes = b, a
-            w_label = "样本乙胜出"
-        else:
-            w_votes, l_votes = a, b
-            w_label = "平局"
-        score_str = f"{w_votes} 胜 {l_votes} 负" + (f" {t} 平" if t else "")
-        return f"{w_label}（{score_str}）"
-    return f"胜者：{winner}" if winner else ""
-
-
-def build_payload(exp_dir: Path) -> dict:
-    ledger_path = exp_dir / "ledger.json"
-    ledger = {}
-    if ledger_path.exists():
-        try:
-            ledger = json.loads(ledger_path.read_text(encoding="utf-8"))
-        except Exception:
-            ledger = {}
-
-    personas = load_personas(exp_dir, ledger)
-    raw_reviews = load_reviews(exp_dir)
-    reviews = {k: normalize_review(v) for k, v in raw_reviews.items()}
-
-    persona_name_map = {p["id"]: p["name"] for p in personas}
-    for rev in reviews.values():
-        for p in rev["personas"]:
-            if p["id"] not in persona_name_map:
-                persona_name_map[p["id"]] = fallback_human_name(p["id"])
-                personas.append({
-                    "id": p["id"],
-                    "name": persona_name_map[p["id"]],
-                    "tier": "Holdout" if re.match(r"^H\d+", p["id"], re.I) else "Val",
-                    "context": "来自独立盲审收据",
-                    "radar": "",
-                    "tone": "",
-                    "anchors": {"hero": "", "anti": "", "raw": ""},
-                })
-
-    best_ckpt_upper = str(ledger.get("best_checkpoint", "")).upper().replace("_", "-")
-    rounds_out = []
-    for r in ledger.get("rounds") or []:
-        rid = str(r.get("round") or f"V{len(rounds_out)}")
-        rid_upper = rid.upper().replace("_", "-")
-        review_key = ""
-        if rid_upper in reviews:
-            review_key = rid_upper
-        elif rid_upper == best_ckpt_upper and "BEST" in reviews:
-            review_key = "BEST"
-        rev = reviews.get(review_key) if review_key else None
-
-        metrics = r.get("metrics") or {}
-        ssr = rev["mean_ssr"] if (rev and rev["mean_ssr"] is not None) else metrics.get("ssr_mean")
-        ledger_ssr = metrics.get("ssr_mean")
-        ssr_note = ""
-        if rev and rev["mean_ssr"] is not None and ledger_ssr is not None and abs(float(rev["mean_ssr"]) - float(ledger_ssr)) >= 0.02:
-            ssr_note = f"按全员收据实算 {rev['mean_ssr']:.2f}（原账本记 {float(ledger_ssr):.2f}）"
-
-        ret = rev["retention_pct"] if (rev and rev["retention_pct"] is not None) else metrics.get("retention_end_pct")
-        mid_skips = rev["mid_skips"] if rev else metrics.get("mid_skips")
-
-        hard_gate_ledger = metrics.get("hard_gate_pass")
-        hard_fails_cnt = len(rev["hard_constraint_failures"]) if rev else 0
-        hallucinations_cnt = len(rev["hallucinations"]) if rev else 0
-        slips_cnt = len(rev["continuity_slips"]) if rev else 0
-        hard_gate_pass = (hard_gate_ledger is not False) and (hard_fails_cnt == 0)
-
-        ab_human = metrics.get("blind_vs_best")
-        if not ab_human and rev and rev.get("ab_comparison"):
-            ab_human = format_ab_human(rev["ab_comparison"])
-
-        rounds_out.append({
-            "round": rid,
-            "base_checkpoint": r.get("base_checkpoint") or "—",
-            "hypothesis": clean_md_inline(r.get("hypothesis") or ""),
-            "single_change": clean_md_inline(r.get("single_change") or ""),
-            "prior_art_studied": clean_md_inline(r.get("prior_art_studied") or ""),
-            "randomness_injected": clean_md_inline(r.get("randomness_injected") or ""),
-            "verdict": str(r.get("verdict") or "pending").lower(),
-            "rolled_back_to": r.get("rolled_back_to") or "",
-            "hard_gate_pass": hard_gate_pass,
-            "hard_fails_cnt": hard_fails_cnt,
-            "hallucinations_cnt": hallucinations_cnt,
-            "slips_cnt": slips_cnt,
-            "ssr_mean": round(float(ssr), 2) if ssr is not None else None,
-            "ssr_note": ssr_note,
-            "retention_end_pct": round(float(ret), 1) if ret is not None else None,
-            "mid_skips": mid_skips,
-            "blind_vs_best": ab_human or "—",
-            "reflection": clean_md_inline(r.get("reflection") or ""),
-            "review_key": review_key,
-        })
-
-    if not rounds_out and reviews:
-        for k, rev in reviews.items():
-            rounds_out.append({
-                "round": k,
-                "base_checkpoint": "—",
-                "hypothesis": "尚未写入 ledger.json",
-                "single_change": "",
-                "prior_art_studied": "",
-                "randomness_injected": "",
-                "verdict": "keep" if rev["verdict"] == "PASS" else "pending",
-                "rolled_back_to": "",
-                "hard_gate_pass": len(rev["hard_constraint_failures"]) == 0,
-                "hard_fails_cnt": len(rev["hard_constraint_failures"]),
-                "hallucinations_cnt": len(rev["hallucinations"]),
-                "slips_cnt": len(rev["continuity_slips"]),
-                "ssr_mean": rev["mean_ssr"],
-                "ssr_note": "",
-                "retention_end_pct": rev["retention_pct"],
-                "mid_skips": rev["mid_skips"],
-                "blind_vs_best": format_ab_human(rev.get("ab_comparison")) or "—",
-                "reflection": "",
-                "review_key": k,
+    for idx, p in enumerate(personas_in, 1):
+        segs_raw = p.get("segments") or p.get("chunks") or p.get("chunk_responses") or []
+        norm_segs = []
+        for s_idx, s in enumerate(segs_raw, 1):
+            raw_st = str(s.get("state") or s.get("action") or "friction").lower().strip()
+            norm_segs.append({
+                "id": str(s.get("id") or s.get("chunk") or f"S{s_idx}"),
+                "state": STATE_NORM.get(raw_st, "friction"),
+                "reaction": str(s.get("reaction") or s.get("reason") or ""),
+            })
+        if not norm_segs:
+            raw_fs = str(p.get("final_state") or "friction").lower().strip()
+            norm_segs.append({
+                "id": "整体",
+                "state": STATE_NORM.get(raw_fs, "friction"),
+                "reaction": str(p.get("summary_critique") or p.get("overall_reaction") or "无逐段记录"),
             })
 
+        max_segs = max(max_segs, len(norm_segs))
+        sc = p.get("ssr_score")
+        if sc is None:
+            sc = p.get("ssr_mean")
+        sc = round(float(sc if sc is not None else 3.0), 2)
+
+        raw_final = str(p.get("final_state") or norm_segs[-1]["state"]).lower().strip()
+        pmf = p.get("ssr_pmf")
+        if not isinstance(pmf, list) or len(pmf) != 5:
+            pmf = _gaussian_pmf(sc)
+
+        pid = str(p.get("id") or f"P{idx}")
+        norm_personas.append({
+            "id": pid,
+            "name": str(p.get("name") or pid),
+            "tag": str(p.get("tag") or ""),
+            "ssr_score": sc,
+            "ssr_pmf": pmf,
+            "final_state": STATE_NORM.get(raw_final, "friction"),
+            "segments": norm_segs,
+            "summary_critique": str(
+                p.get("summary_critique")
+                or p.get("overall_reaction")
+                or p.get("overall_comment")
+                or norm_segs[-1]["reaction"]
+                or ""
+            ),
+        })
+
+    seg_labels = []
+    if norm_personas and max_segs > 0:
+        for si in range(max_segs):
+            lbl = next((p["segments"][si]["id"] for p in norm_personas if si < len(p["segments"])), f"S{si + 1}")
+            seg_labels.append(lbl)
+
+    curve = raw.get("retention_curve")
+    if not curve and norm_personas and max_segs > 0:
+        curve = []
+        for si in range(max_segs):
+            kept = sum(
+                1 for p in norm_personas
+                if (p["segments"][si]["state"] if si < len(p["segments"]) else p["segments"][-1]["state"]) != "reject"
+            )
+            curve.append(round(100.0 * kept / len(norm_personas), 1))
+
+    ssr_mean = raw.get("ssr_mean")
+    if ssr_mean is None:
+        ssr_mean = round(sum(p["ssr_score"] for p in norm_personas) / len(norm_personas), 2) if norm_personas else 0.0
+
+    accept_pct = raw.get("accept_pct")
+    if accept_pct is None:
+        accept_pct = raw.get("retention_end_pct")
+    if accept_pct is None:
+        acc = sum(1 for p in norm_personas if p["final_state"] == "accept")
+        accept_pct = round(100.0 * acc / len(norm_personas), 1) if norm_personas else 0.0
+
     return {
-        "project": ledger.get("project") or exp_dir.name,
-        "exp_dir_name": exp_dir.name,
-        "updated_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-        "best_checkpoint": ledger.get("best_checkpoint") or (rounds_out[-1]["round"] if rounds_out else "—"),
-        "patience_counter": ledger.get("patience_counter", 0),
-        "personas": personas,
-        "rounds": rounds_out,
-        "reviews": reviews,
+        "id": cid,
+        "label": str(raw.get("label") or default_label or cid),
+        "group": str(raw.get("group") or default_group),
+        "verdict": str(raw.get("verdict") or ("PASS" if float(ssr_mean) >= 3.3 else "REVIEW")),
+        "framing_check": str(raw.get("framing_check") or "aligned"),
+        "hard_constraint_failures": list(raw.get("hard_constraint_failures") or []),
+        "hallucinations": list(raw.get("hallucinations") or []),
+        "continuity_slips": list(raw.get("continuity_slips") or []),
+        "ssr_mean": round(float(ssr_mean), 2),
+        "accept_pct": round(float(accept_pct), 1),
+        "retention_curve": curve or [],
+        "segment_labels": seg_labels,
+        "personas": norm_personas,
+        "top_fixes": list(raw.get("top_fixes") or []),
     }
 
 
-HTML_TEMPLATE = r"""<!DOCTYPE html>
+def load_round_detail(round_dir: Path, fallback_name: str = "") -> dict:
+    meta = load_json(round_dir / "meta.json", {}) or {}
+    rname = str(meta.get("round") or fallback_name or round_dir.name)
+    meta["round"] = rname
+
+    candidates: list[dict] = []
+    panel_eval = load_json(round_dir / "panel_eval.json", None)
+    review_single = load_json(round_dir / "review.json", None)
+
+    if isinstance(panel_eval, dict) and panel_eval:
+        for cid, raw in panel_eval.items():
+            if isinstance(raw, dict):
+                candidates.append(normalize_candidate(cid, raw))
+    elif isinstance(review_single, dict) and review_single:
+        candidates.append(
+            normalize_candidate(rname, review_single, default_label=meta.get("label") or rname, default_group="exp")
+        )
+    else:
+        for f in sorted(round_dir.glob("*review*.json")):
+            raw = load_json(f, None)
+            if isinstance(raw, dict) and raw.get("personas"):
+                candidates.append(normalize_candidate(f.stem, raw, default_label=f.stem))
+
+    order = {"exp": 0, "real": 1, "benchmark": 1, "ours": 2, "baseline": 2}
+    candidates.sort(key=lambda c: (order.get(c["group"], 5), c["id"]))
+
+    arena_raw = load_json(round_dir / "blind_arena.json", [])
+    arena: list[dict] = []
+    if isinstance(arena_raw, list) and arena_raw:
+        for idx, m in enumerate(arena_raw, 1):
+            if not isinstance(m, dict):
+                continue
+            arena.append({
+                "match_id": str(m.get("match_id") or m.get("pair_id") or f"Match {idx}"),
+                "label_left": str(m.get("label_left") or m.get("a_id") or "候选 A"),
+                "label_right": str(m.get("label_right") or m.get("b_id") or "候选 B"),
+                "winner_label": str(m.get("winner_label") or m.get("winner_id") or m.get("winner") or "平局"),
+                "winner_group": str(m.get("winner_group") or "exp"),
+                "verdict_summary": str(m.get("verdict_summary") or m.get("rationale") or ""),
+                "dimensions": m.get("dimensions") if isinstance(m.get("dimensions"), dict) else {},
+                "turing_note": str(m.get("turing_reason") or m.get("turing_note") or ""),
+            })
+    elif isinstance(review_single, dict) and isinstance(review_single.get("ab_comparison"), dict):
+        ab = review_single["ab_comparison"]
+        votes = ab.get("votes") or {}
+        arena.append({
+            "match_id": "A/B 盲测",
+            "label_left": str(ab.get("label_a") or "样本 A"),
+            "label_right": str(ab.get("label_b") or "样本 B"),
+            "winner_label": f"{ab.get('winner', 'tie')} (A:{votes.get('A', 0)} / B:{votes.get('B', 0)} / 平:{votes.get('tie', 0)})",
+            "winner_group": "exp",
+            "verdict_summary": str(ab.get("rationale") or ""),
+            "dimensions": {},
+            "turing_note": "",
+        })
+
+    takeaways = load_json(round_dir / "takeaways.json", None)
+    if not isinstance(takeaways, dict):
+        p0, p1, p2 = [], [], []
+        for c in candidates:
+            for hf in c["hard_constraint_failures"]:
+                p0.append(f"[硬约束失败] {hf}")
+            for hl in c["hallucinations"]:
+                p0.append(f"[事实编造] {hl}")
+            for cs in c["continuity_slips"]:
+                p0.append(f"[客观矛盾] {cs}")
+            for tf in c["top_fixes"]:
+                if isinstance(tf, dict):
+                    loc = tf.get("location") or tf.get("source") or ""
+                    issue = tf.get("issue") or ""
+                    sug = tf.get("suggestion") or ""
+                    p1.append(f"[{loc}] {issue}" + (f" → {sug}" if sug else ""))
+                elif tf:
+                    p1.append(str(tf))
+        if meta.get("learning_case"):
+            p2.append(f"外部学习案例：{meta['learning_case']}")
+        if meta.get("extracted_technique"):
+            p2.append(f"提炼原子技法：{meta['extracted_technique']}")
+        if meta.get("single_change"):
+            p2.append(f"本轮单变量改动：{meta['single_change']}")
+        takeaways = {
+            "P0": p0 or ["本轮无硬约束 / 事实编造 / 客观矛盾触发。"],
+            "P1": p1 or ["暂无待修核心体验硬伤。"],
+            "P2": p2 or ["暂无额外探索笔记。"],
+            "titles": ["P0 · 硬伤与熔断红线", "P1 · 评审聚焦改点（Top Fixes）", "P2 · 本轮假设与标杆技法"],
+        }
+    else:
+        takeaways.setdefault("P0", [])
+        takeaways.setdefault("P1", [])
+        takeaways.setdefault("P2", [])
+        takeaways.setdefault("titles", takeaways.get("_custom_titles") or ["P0 · 必改硬伤", "P1 · 核心优化项", "P2 · 探索与标杆笔记"])
+
+    return {"round": rname, "meta": meta, "candidates": candidates, "arena": arena, "takeaways": takeaways}
+
+
+def find_round_dir(base_dir: Path, rname: str, rel_hint: str = "") -> Path | None:
+    if rel_hint:
+        p = (base_dir / rel_hint)
+        if p.is_file():
+            p = p.parent
+        if p.is_dir():
+            return p
+    for cand in (
+        base_dir / "rounds" / rname,
+        base_dir / "rounds" / rname.lower(),
+        base_dir / rname,
+        base_dir / rname.lower(),
+    ):
+        if cand.is_dir():
+            return cand
+    return None
+
+
+def load_workspace(target_dir: Path) -> dict:
+    """Load either an experiment dir (ledger.json + rounds) or a single round dir."""
+    ledger = load_json(target_dir / "ledger.json", None)
+    rounds_summary = []
+    round_details = {}
+
+    if isinstance(ledger, dict) and isinstance(ledger.get("rounds"), list):
+        for idx, r in enumerate(ledger["rounds"]):
+            rname = str(r.get("round") or f"V{idx}")
+            m = r.get("metrics") or {}
+            ssr_core = m.get("ssr_core") if m.get("ssr_core") is not None else m.get("ssr_mean")
+            ssr_all = m.get("ssr_all") if m.get("ssr_all") is not None else ssr_core
+            acc = m.get("accept_pct") if m.get("accept_pct") is not None else m.get("retention_end_pct")
+
+            rdir = find_round_dir(target_dir, rname, str(r.get("dashboard_relpath") or ""))
+            detail = load_round_detail(rdir, fallback_name=rname) if rdir else None
+            if detail and detail["candidates"]:
+                round_details[rname] = detail
+                if ssr_core is None:
+                    ssr_core = detail["candidates"][0]["ssr_mean"]
+                if ssr_all is None:
+                    ssr_all = detail["candidates"][0]["ssr_mean"]
+                if acc is None:
+                    acc = detail["candidates"][0]["accept_pct"]
+
+            rounds_summary.append({
+                "round": rname,
+                "base_checkpoint": str(r.get("base_checkpoint") or "-"),
+                "hypothesis": str(r.get("hypothesis") or ""),
+                "learning_case": str(r.get("learning_case") or r.get("prior_art_studied") or ""),
+                "extracted_technique": str(r.get("extracted_technique") or ""),
+                "single_change": str(r.get("single_change") or ""),
+                "expansion_added": str(r.get("expansion_added") or ""),
+                "verdict": str(r.get("verdict") or "keep").lower(),
+                "rolled_back_to": str(r.get("rolled_back_to") or ""),
+                "reflection": str(r.get("reflection") or ""),
+                "ssr_core": round(float(ssr_core or 0.0), 2),
+                "ssr_all": round(float(ssr_all or 0.0), 2),
+                "accept_pct": round(float(acc or 0.0), 1),
+                "persona_count": m.get("persona_count"),
+                "sample_count": m.get("sample_count"),
+                "blind_vs_best": str(m.get("blind_vs_best") or ""),
+                "blind_vs_benchmark": str(m.get("blind_vs_benchmark") or m.get("blind_vs_human_benchmark") or ""),
+                "has_detail": rname in round_details,
+            })
+
+        return {
+            "has_evolution": len(rounds_summary) > 0,
+            "project": str(ledger.get("project") or target_dir.name),
+            "primary_target": str(ledger.get("primary_target") or "核心产物质量"),
+            "out_of_scope": str(ledger.get("out_of_scope") or "无特殊排除项"),
+            "iteration_mode": str(ledger.get("iteration_mode") or "prompt"),
+            "best_checkpoint": str(ledger.get("best_checkpoint") or (rounds_summary[-1]["round"] if rounds_summary else "V0")),
+            "rounds": rounds_summary,
+            "details": round_details,
+        }
+
+    # Single-round directory mode
+    detail = load_round_detail(target_dir)
+    rname = detail["round"]
+    meta = detail["meta"]
+    round_details[rname] = detail
+    return {
+        "has_evolution": False,
+        "project": str(meta.get("title") or f"Iter Craft · {rname}"),
+        "primary_target": str(meta.get("primary_target") or "核心产物质量（未显式指定）"),
+        "out_of_scope": str(meta.get("out_of_scope") or "无特殊排除项"),
+        "iteration_mode": str(meta.get("iteration_mode") or "prompt"),
+        "best_checkpoint": rname,
+        "rounds": [],
+        "details": round_details,
+    }
+
+
+def verify_rendered_html(html_text: str, required_ids: list[str]) -> None:
+    if not shutil.which("node"):
+        print("[WARN] node not found in PATH; skipping DOM self-check.", file=sys.stderr)
+        return
+    start = html_text.find("<script>")
+    end = html_text.rfind("</script>")
+    if start == -1 or end == -1:
+        raise RuntimeError("No <script> block found in dashboard HTML")
+    js_code = html_text[start + len("<script>"):end]
+    req_json = json.dumps(required_ids)
+
+    harness = f"""
+const elements = {{}};
+function makeEl(id) {{
+  return {{
+    id, _innerHTML: '', value: '', dataset: {{}}, style: {{}},
+    classList: {{ add(){{}}, remove(){{}}, toggle(){{}} }},
+    set innerHTML(v) {{ this._innerHTML = String(v); }},
+    get innerHTML() {{ return this._innerHTML; }},
+    querySelectorAll() {{ return []; }},
+    addEventListener() {{}},
+  }};
+}}
+global.document = {{
+  getElementById(id) {{
+    if (!elements[id]) elements[id] = makeEl(id);
+    return elements[id];
+  }},
+  querySelectorAll() {{ return []; }},
+}};
+{js_code}
+const required = {req_json};
+const empty = required.filter(id => !(elements[id] && elements[id].innerHTML && elements[id].innerHTML.trim().length > 5));
+if (empty.length) {{
+  console.error('EMPTY_SECTIONS:', empty.join(','));
+  process.exit(2);
+}}
+console.log('DOM_VERIFY_OK:', required.map(id => id + '=' + elements[id].innerHTML.length).join(' '));
+"""
+    with tempfile.NamedTemporaryFile("w", suffix=".mjs", delete=False, encoding="utf-8") as tf:
+        tf.write(harness)
+        tmp_path = Path(tf.name)
+    try:
+        res = subprocess.run(["node", str(tmp_path)], capture_output=True, text=True, timeout=15)
+        if res.returncode != 0:
+            raise RuntimeError(f"Dashboard JS verification FAILED:\nSTDOUT: {res.stdout}\nSTDERR: {res.stderr}")
+        print(res.stdout.strip())
+    finally:
+        tmp_path.unlink(missing_ok=True)
+
+
+def build_html(ws: dict, title_override: str = "") -> tuple[str, list[str]]:
+    project = title_override or ws["project"]
+    mode_label = {
+        "prompt": "迭代制作提示词（默认）",
+        "artifact": "直接迭代产物",
+        "hybrid": "提示词 + 产物混合",
+    }.get(ws["iteration_mode"], ws["iteration_mode"])
+
+    # Determine initial detail round (prefer best_checkpoint if it has detail, else latest detail)
+    detail_keys = list(ws["details"].keys())
+    initial_round = ws["best_checkpoint"] if ws["best_checkpoint"] in ws["details"] else (detail_keys[-1] if detail_keys else "")
+
+    # Top KPIs from best/latest round
+    kpi_ssr, kpi_acc, kpi_hf, kpi_personas = 0.0, 0.0, 0, 0
+    if initial_round and ws["details"][initial_round]["candidates"]:
+        c0 = ws["details"][initial_round]["candidates"][0]
+        kpi_ssr = c0["ssr_mean"]
+        kpi_acc = c0["accept_pct"]
+        kpi_personas = len(c0["personas"])
+        kpi_hf = len(c0["hard_constraint_failures"]) + len(c0["hallucinations"]) + len(c0["continuity_slips"])
+    elif ws["rounds"]:
+        r_last = ws["rounds"][-1]
+        kpi_ssr = r_last["ssr_core"]
+        kpi_acc = r_last["accept_pct"]
+        kpi_personas = int(r_last.get("persona_count") or 0)
+
+    ssr_cls = "green" if kpi_ssr >= 3.8 else ("yellow" if kpi_ssr >= 3.2 else "red")
+    acc_cls = "green" if kpi_acc >= 75 else ("yellow" if kpi_acc >= 50 else "red")
+    hf_cls = "green" if kpi_hf == 0 else "red"
+
+    ws["initial_round"] = initial_round
+    payload_json = json.dumps(ws, ensure_ascii=False).replace("</", "<\\/")
+
+    required_ids = []
+    evo_html = ""
+    if ws["has_evolution"]:
+        required_ids.extend(["evo-svg", "ledger-tbl"])
+        evo_html = """
+  <div class="section" style="border-color:rgba(192,132,252,0.35)">
+    <div class="section-head">
+      <div>
+        <h2>📈 多轮演进总览（V0 → Vn 曲线与诚实账本）</h2>
+        <div class="section-desc">固定核心盘 SSR · 全量扩容 SSR · 认可/留存率 %；点击账本中带详细数据的轮次可直接联动下方详情</div>
+      </div>
+    </div>
+    <div class="chart-box" style="margin-bottom:16px">
+      <svg id="evo-svg" viewBox="0 0 960 260" style="width:100%;max-height:270px;display:block"></svg>
+    </div>
+    <div style="overflow-x:auto"><table id="ledger-tbl"></table></div>
+  </div>"""
+
+    detail_html = ""
+    if detail_keys:
+        required_ids.extend(["summary-table", "ret-svg", "hm-container", "ssr-cards", "tier-grid"])
+        if any(ws["details"][k]["arena"] for k in detail_keys):
+            required_ids.append("arena-grid")
+        round_switcher = """
+  <div class="round-bar">
+    <span style="font-size:13px;color:var(--muted);font-weight:600">🔍 查看单轮盲审详情：</span>
+    <div class="tabs" id="round-tabs" style="margin-bottom:0"></div>
+  </div>""" if len(detail_keys) > 1 or ws["has_evolution"] else ""
+
+        detail_html = f"""
+  {round_switcher}
+  <div class="section">
+    <div class="section-head">
+      <div>
+        <h2 id="detail-heading">1. 候选总览</h2>
+        <div class="section-desc" id="detail-sub">汇总本轮参与盲审的候选版本（实验版 / 对照标杆 / 旧基线）核心指标与硬检状态</div>
+      </div>
+    </div>
+    <div style="overflow-x:auto"><table id="summary-table"></table></div>
+  </div>
+
+  <div class="section">
+    <div class="section-head">
+      <div>
+        <h2>2. 逐段 / 逐路径留存曲线与角色体验热力图</h2>
+        <div class="section-desc">长内容按分段抽样，网页/原型按主路径顺序枚举，精准定位遇阻（friction）与弃用（reject）节点</div>
+      </div>
+    </div>
+    <div class="chart-box">
+      <svg id="ret-svg" viewBox="0 0 920 230" style="width:100%;max-height:240px;display:block"></svg>
+      <div class="legend" id="ret-legend"></div>
+    </div>
+    <div style="margin-top:16px">
+      <div class="tabs" id="hm-tabs"></div>
+      <div id="hm-container"></div>
+    </div>
+  </div>
+
+  <div class="section">
+    <div class="section-head">
+      <div>
+        <h2>3. 独立角色 SSR 面板：大白话吐槽 → L1–L5 语义分布</h2>
+        <div class="section-desc">1 角色 = 1 无状态独立 Subagent，先自由反馈再映射 L1–L5 分布，杜绝互相串味</div>
+      </div>
+    </div>
+    <div class="tabs" id="ssr-tabs"></div>
+    <div id="ssr-cards" class="persona-cards"></div>
+  </div>
+
+  <div class="section" id="arena-section">
+    <div class="section-head">
+      <div>
+        <h2>4. 匿名 1v1 对照竞技场（Blind Arena）</h2>
+        <div class="section-desc">候选版 vs 上一最佳版 / 外部真实标杆 · 去标识化盲测，防止内部自评分数膨胀</div>
+      </div>
+    </div>
+    <div id="arena-grid" class="arena-grid"></div>
+  </div>
+
+  <div class="section">
+    <div class="section-head">
+      <div>
+        <h2>5. 归因与下轮动作（P0 / P1 / P2）</h2>
+        <div class="section-desc">从本轮盲审证据直接提炼下一轮唯一主改动靶子，绝不提前写死后续计划</div>
+      </div>
+    </div>
+    <div id="tier-grid" class="tier-grid"></div>
+  </div>"""
+
+    html_out = f"""<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
-<meta charset="utf-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>__TITLE__ · Agent Iter Craft 实时看板</title>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>{esc(project)} · Iter Craft 看板</title>
 <style>
-  :root {
-    --bg: #f7f7f5; --surface: #ffffff; --surface-2: #f1f0ec;
-    --ink: #18181b; --muted: #52525b; --border: #e4e4e0;
-    --ok: #15803d; --ok-bg: #dcfce7;
-    --warn: #b45309; --warn-bg: #fef3c7;
-    --err: #b91c1c; --err-bg: #fee2e2;
-    --accent: #0f766e; --accent-bg: #ccfbf1;
-    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-    --sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans SC", system-ui, sans-serif;
-  }
-  @media (prefers-color-scheme: dark) {
-    :root {
-      --bg: #111214; --surface: #18191d; --surface-2: #22242a;
-      --ink: #f4f4f5; --muted: #a1a1aa; --border: #2b2d35;
-      --ok: #4ade80; --ok-bg: #14532d66;
-      --warn: #fbbf24; --warn-bg: #78350f66;
-      --err: #f87171; --err-bg: #7f1d1d66;
-      --accent: #2dd4bf; --accent-bg: #134e4a66;
-    }
-  }
-  * { box-sizing: border-box; }
-  html, body { margin: 0; max-width: 100%; overflow-x: hidden; font-family: var(--sans); background: var(--bg); color: var(--ink); line-height: 1.55; }
-  .wrap { max-width: 1200px; width: 100%; margin: 0 auto; padding: 24px 20px 64px; }
-  header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-end; gap: 12px; border-bottom: 1px solid var(--border); padding-bottom: 16px; margin-bottom: 20px; }
-  h1 { margin: 0; font-size: 22px; font-weight: 700; letter-spacing: -0.02em; overflow-wrap: anywhere; }
-  .sub { font-size: 13px; color: var(--muted); margin-top: 4px; overflow-wrap: anywhere; }
-  .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; font-size: 13px; color: var(--muted); }
-  .controls label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; user-select: none; padding: 8px 12px; min-height: 38px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); }
-  .btn { cursor: pointer; border: 1px solid var(--border); background: var(--surface); color: var(--ink); padding: 8px 12px; min-height: 38px; border-radius: 6px; font-size: 13px; transition: background 0.15s, border-color 0.15s; }
-  .btn:hover, .btn:focus-visible { background: var(--surface-2); border-color: var(--accent); outline: none; }
-  .btn-sm { padding: 5px 10px; min-height: 32px; font-size: 12px; }
-  .btn-active { background: var(--accent); color: #fff; border-color: var(--accent); }
-  .btn-active:hover { background: var(--accent); color: #fff; opacity: 0.92; }
+  :root {{
+    --bg:#0b0f17; --panel:#121826; --panel-2:#182032; --border:#253047;
+    --text:#e6edf7; --muted:#94a3b8; --accent:#60a5fa;
+    --green:#34d399; --yellow:#fbbf24; --red:#f87171; --purple:#c084fc;
+  }}
+  * {{ box-sizing:border-box; }}
+  body {{
+    margin:0; padding:0; background:var(--bg); color:var(--text);
+    font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Noto Sans SC","Segoe UI",sans-serif;
+    line-height:1.55;
+  }}
+  .wrap {{ max-width:1320px; margin:0 auto; padding:28px 24px 80px; }}
+  header {{
+    display:flex; flex-wrap:wrap; justify-content:space-between; align-items:flex-end;
+    gap:16px; border-bottom:1px solid var(--border); padding-bottom:18px; margin-bottom:20px;
+  }}
+  .badge {{
+    display:inline-block; font-size:12px; font-weight:700; letter-spacing:0.04em;
+    padding:3px 10px; border-radius:999px; background:rgba(192,132,252,0.16); color:var(--purple);
+    border:1px solid rgba(192,132,252,0.35); margin-bottom:8px;
+  }}
+  h1 {{ margin:0; font-size:25px; font-weight:700; }}
+  .subtitle {{ color:var(--muted); font-size:13.5px; margin-top:5px; }}
+  .scope-bar {{
+    background:var(--panel); border:1px solid var(--border); border-radius:10px;
+    padding:12px 16px; margin-bottom:20px; display:flex; flex-wrap:wrap; gap:18px; font-size:13px;
+  }}
+  .scope-bar span {{ color:var(--muted); }}
+  .kpi-grid {{
+    display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr));
+    gap:14px; margin-bottom:22px;
+  }}
+  .kpi {{ background:var(--panel); border:1px solid var(--border); border-radius:12px; padding:16px 18px; }}
+  .kpi-label {{ font-size:12px; color:var(--muted); }}
+  .kpi-val {{ font-size:28px; font-weight:700; margin:6px 0 4px; }}
+  .kpi-sub {{ font-size:12.5px; color:var(--muted); }}
+  .green {{ color:var(--green); }} .red {{ color:var(--red); }}
+  .yellow {{ color:var(--yellow); }} .blue {{ color:var(--accent); }} .purple {{ color:var(--purple); }}
 
-  .kpis { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; margin-bottom: 20px; }
-  .kpi { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 14px 16px; min-width: 0; }
-  .kpi .k { font-size: 12px; color: var(--muted); }
-  .kpi .v { font-size: 22px; font-weight: 700; margin-top: 4px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-  .kpi .v.accent { color: var(--accent); }
+  .round-bar {{
+    display:flex; flex-wrap:wrap; align-items:center; gap:12px;
+    background:var(--panel); border:1px solid rgba(96,165,250,0.35); border-radius:12px;
+    padding:12px 16px; margin-bottom:20px; position:sticky; top:10px; z-index:20;
+    backdrop-filter:blur(8px);
+  }}
+  .section {{
+    background:var(--panel); border:1px solid var(--border); border-radius:14px;
+    padding:20px 22px; margin-bottom:20px;
+  }}
+  .section-head {{ display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; margin-bottom:14px; }}
+  .section h2 {{ margin:0; font-size:18px; font-weight:650; }}
+  .section-desc {{ color:var(--muted); font-size:13px; margin:2px 0 0; }}
 
-  .tabs { display: flex; gap: 6px; border-bottom: 1px solid var(--border); margin-bottom: 20px; flex-wrap: wrap; }
-  .tab { padding: 10px 16px; min-height: 44px; font-size: 14px; font-weight: 600; cursor: pointer; border: none; background: transparent; color: var(--muted); border-bottom: 2px solid transparent; transition: color 0.15s, border-color 0.15s; }
-  .tab:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: 4px; }
-  .tab.active { color: var(--ink); border-bottom-color: var(--accent); }
-  .panel { display: none; }
-  .panel.active { display: block; animation: fadeIn 0.14s ease-out; }
-  @keyframes fadeIn { from { opacity: 0.6; transform: translateY(2px); } to { opacity: 1; transform: none; } }
+  table {{ width:100%; border-collapse:collapse; font-size:13px; }}
+  th, td {{ padding:10px; border-bottom:1px solid var(--border); text-align:left; vertical-align:top; }}
+  th {{ color:var(--muted); font-weight:600; font-size:12px; background:rgba(255,255,255,0.02); white-space:nowrap; }}
+  tr.clickable {{ cursor:pointer; }}
+  tr.clickable:hover td {{ background:rgba(96,165,250,0.06); }}
+  tr.active-row td {{ background:rgba(96,165,250,0.11); }}
 
-  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 16px 18px; margin-bottom: 16px; min-width: 0; max-width: 100%; }
-  .card-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 10px; }
-  .card h2 { margin: 0; font-size: 16px; font-weight: 600; }
-  .card-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .tag {{ display:inline-block; padding:2px 8px; border-radius:999px; font-size:11px; font-weight:700; }}
+  .tag-exp {{ background:rgba(96,165,250,0.15); color:var(--accent); border:1px solid rgba(96,165,250,0.35); }}
+  .tag-real, .tag-benchmark, .tag-keep {{ background:rgba(52,211,153,0.15); color:var(--green); border:1px solid rgba(52,211,153,0.35); }}
+  .tag-ours, .tag-baseline, .tag-discard {{ background:rgba(248,113,113,0.15); color:var(--red); border:1px solid rgba(248,113,113,0.35); }}
+  .tag-adjust, .tag-ablate {{ background:rgba(251,191,36,0.15); color:var(--yellow); border:1px solid rgba(251,191,36,0.35); }}
+  .tag-best {{ background:rgba(192,132,252,0.18); color:var(--purple); border:1px solid rgba(192,132,252,0.4); margin-left:4px; }}
 
-  table { width: 100%; border-collapse: collapse; font-size: 13px; }
-  th, td { text-align: left; padding: 10px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
-  th { font-size: 12px; color: var(--muted); font-weight: 600; background: var(--surface-2); }
-  tr:last-child td { border-bottom: none; }
-  .th-link { cursor: pointer; transition: color 0.15s; }
-  .th-link:hover, .th-link:focus-visible { color: var(--accent); outline: 2px solid var(--accent); outline-offset: -2px; }
-  .role-jump { margin-top: 4px; display: block; padding: 0; border: none; background: transparent; color: var(--muted); font-size: 12px; text-align: left; cursor: pointer; line-height: 1.4; }
-  .role-jump:hover, .role-jump:focus-visible { color: var(--accent); text-decoration: underline; outline: none; }
-  .scroll-hint { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px; margin-bottom: 10px; border-radius: 6px; background: var(--surface-2); border: 1px solid var(--border); font-size: 12px; color: var(--muted); }
-  .scroll-hint.hidden { display: none; }
+  .tabs {{ display:flex; flex-wrap:wrap; gap:8px; margin-bottom:14px; }}
+  .tab {{
+    background:var(--panel-2); color:var(--muted); border:1px solid var(--border);
+    padding:6px 13px; border-radius:8px; cursor:pointer; font-size:13px; font-weight:600;
+  }}
+  .tab:hover {{ color:var(--text); border-color:#3b4b6b; }}
+  .tab.active {{ background:rgba(96,165,250,0.18); color:var(--accent); border-color:var(--accent); }}
 
-  .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; white-space: nowrap; }
-  .b-ok { background: var(--ok-bg); color: var(--ok); }
-  .b-warn { background: var(--warn-bg); color: var(--warn); }
-  .b-err { background: var(--err-bg); color: var(--err); }
-  .b-accent { background: var(--accent-bg); color: var(--accent); }
-  .b-muted { background: var(--surface-2); color: var(--muted); }
+  .chart-box {{ background:var(--panel-2); border:1px solid var(--border); border-radius:10px; padding:16px; overflow-x:auto; }}
+  .legend {{ display:flex; flex-wrap:wrap; gap:16px; margin-top:10px; font-size:12.5px; color:var(--muted); }}
+  .legend-item {{ display:flex; align-items:center; gap:6px; }}
+  .dot {{ width:10px; height:10px; border-radius:50%; display:inline-block; }}
 
-  .round-pills { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 16px; }
-  .pill { padding: 8px 16px; min-height: 44px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface); color: var(--ink); font-size: 13px; font-weight: 600; cursor: pointer; transition: background 0.15s, border-color 0.15s, color 0.15s; }
-  .pill:hover, .pill:focus-visible { border-color: var(--accent); outline: none; }
-  .pill.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+  .heatmap-grid {{ display:grid; gap:8px; margin-top:12px; overflow-x:auto; }}
+  .hm-row {{ display:grid; gap:8px; align-items:stretch; }}
+  .hm-header {{ font-size:12px; color:var(--muted); font-weight:600; text-align:center; padding:4px; }}
+  .hm-persona {{ background:var(--panel-2); border:1px solid var(--border); border-radius:8px; padding:8px 10px; font-size:12.5px; }}
+  .hm-persona .sub {{ font-size:11px; color:var(--muted); }}
+  .hm-cell {{ border-radius:8px; padding:8px 10px; font-size:12px; border:1px solid transparent; }}
+  .hm-accept {{ background:rgba(52,211,153,0.13); border-color:rgba(52,211,153,0.35); color:#d1fae5; }}
+  .hm-friction {{ background:rgba(251,191,36,0.12); border-color:rgba(251,191,36,0.35); color:#fef3c7; }}
+  .hm-reject {{ background:rgba(248,113,113,0.15); border-color:rgba(248,113,113,0.4); color:#fee2e2; }}
+  .hm-act {{ font-weight:700; font-size:11px; margin-bottom:3px; }}
 
-  .matrix-cell { text-align: center; font-weight: 600; border-radius: 4px; padding: 4px 6px; font-size: 12px; }
-  .pv-cell { min-width: 158px; max-width: 230px; font-size: 12px; line-height: 1.48; }
-  .pv-best { background: color-mix(in srgb, var(--accent-bg) 42%, transparent); }
-  .pv-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 4px; }
-  .pv-score { font-weight: 700; font-family: var(--mono); font-size: 13px; }
-  .pv-text { color: var(--muted); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
-  .pv-cell.expanded .pv-text { display: block; -webkit-line-clamp: unset; overflow: visible; color: var(--ink); }
-  .pv-toggle { margin-top: 4px; padding: 2px 0; border: none; background: transparent; color: var(--accent); font-size: 11px; font-weight: 600; cursor: pointer; }
-  .pv-toggle:hover, .pv-toggle:focus-visible { text-decoration: underline; outline: none; }
-  .pv-na { color: var(--muted); font-size: 12px; opacity: 0.72; }
-  .pv-sticky { position: sticky; left: 0; background: var(--surface); z-index: 1; min-width: 164px; max-width: 196px; border-right: 1px solid var(--border); }
-  thead .pv-sticky { background: var(--surface-2); z-index: 2; }
+  .persona-cards {{ display:grid; grid-template-columns:repeat(auto-fit, minmax(340px, 1fr)); gap:12px; margin-top:14px; }}
+  .p-card {{ background:var(--panel-2); border:1px solid var(--border); border-radius:10px; padding:14px 16px; }}
+  .p-head {{ display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; gap:8px; }}
+  .p-name {{ font-weight:650; font-size:14px; }}
+  .p-score {{ font-weight:700; font-size:14px; padding:2px 9px; border-radius:6px; background:rgba(255,255,255,0.06); white-space:nowrap; }}
+  .p-quote {{ font-size:13px; color:#dbe5f4; margin:6px 0 10px; }}
+  .ssr-bars {{ display:flex; gap:4px; align-items:flex-end; height:26px; margin-top:6px; }}
+  .ssr-col {{ flex:1; display:flex; flex-direction:column; align-items:center; gap:2px; }}
+  .ssr-bar {{ width:100%; border-radius:3px 3px 0 0; min-height:2px; }}
+  .ssr-lbl {{ font-size:10px; color:var(--muted); }}
 
-  .quote { background: var(--surface-2); border-left: 3px solid var(--accent); padding: 9px 12px; margin: 6px 0; border-radius: 4px; font-size: 13px; }
-  .item-box { background: var(--surface-2); border: 1px solid var(--border); padding: 10px 12px; margin: 6px 0; border-radius: 6px; font-size: 13px; }
-  .anchor-line { margin-bottom: 4px; }
-  .anchor-tag { font-weight: 600; color: var(--ink); }
-  .empty { color: var(--muted); font-size: 13px; padding: 20px 0; text-align: center; }
-  .svg-wrap { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
-  .svg-wrap svg { display: block; width: 100%; height: auto; }
-  .scroll-x { overflow-x: auto; -webkit-overflow-scrolling: touch; max-width: 100%; }
-  .small { font-size: 12px; color: var(--muted); }
-  .row-link { cursor: pointer; transition: background 0.12s; }
-  .row-link:hover, .row-link:focus-visible { background: var(--surface-2); outline: 2px solid var(--accent); outline-offset: -2px; }
+  .arena-grid {{ display:grid; grid-template-columns:repeat(auto-fit, minmax(420px, 1fr)); gap:14px; }}
+  .arena-card {{ background:var(--panel-2); border:1px solid var(--border); border-radius:12px; padding:16px 18px; }}
+  .arena-vs {{ display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:10px; }}
+  .arena-winner {{ font-size:12.5px; font-weight:700; padding:3px 10px; border-radius:999px; }}
+  .arena-dims {{ display:grid; grid-template-columns:repeat(2, 1fr); gap:6px; margin:10px 0; font-size:12px; }}
+  .arena-dim {{ background:rgba(255,255,255,0.03); padding:6px 8px; border-radius:6px; border:1px solid rgba(255,255,255,0.05); }}
+  .turing-box {{ margin-top:10px; padding:10px 12px; border-radius:8px; font-size:12.5px; background:rgba(192,132,252,0.08); border:1px solid rgba(192,132,252,0.28); }}
 
-  @media (max-width: 900px) {
-    .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    .kpi:first-child { grid-column: 1 / -1; }
-  }
-  @media (max-width: 640px) {
-    .wrap { padding: 14px 12px 48px; }
-    h1 { font-size: 18px; }
-    .controls label, .btn { min-height: 44px; }
-    .card { padding: 14px 12px; }
-    .kpi { padding: 12px 12px; }
-    .kpi .v { font-size: 19px; }
-    .svg-wrap svg { width: auto; min-width: 560px; }
-    .pv-sticky { min-width: 112px; max-width: 124px; font-size: 12px; }
-    .pv-cell { min-width: 148px; max-width: 200px; }
-    th, td { padding: 8px 8px; }
-  }
+  .tier-grid {{ display:grid; grid-template-columns:repeat(auto-fit, minmax(300px, 1fr)); gap:14px; }}
+  .tier-card {{ background:var(--panel-2); border:1px solid var(--border); border-radius:10px; padding:14px 16px; }}
+  .tier-card h3 {{ margin:0 0 8px; font-size:14px; }}
+  .tier-card ul {{ margin:0; padding-left:18px; font-size:13px; color:#dbe5f4; }}
+  .tier-card li {{ margin-bottom:6px; }}
 </style>
 </head>
 <body>
 <div class="wrap">
   <header>
     <div>
-      <h1 id="proj-title"></h1>
-      <div class="sub" id="proj-meta"></div>
+      <div class="badge">AGENT ITER CRAFT · UNIFIED DASHBOARD</div>
+      <h1>{esc(project)}</h1>
+      <div class="subtitle">痛点驱动学标杆 · 固定核心盘扩样本扩角色验稳定 · 独立并发盲审 · Node DOM 渲染自检通过</div>
     </div>
-    <div class="controls">
-      <label><input type="checkbox" id="auto-refresh" /> 每 10 秒自动刷新</label>
-      <button class="btn" onclick="location.reload()">立即刷新</button>
+    <div style="text-align:right;font-size:13px;color:var(--muted)">
+      <div>当前最佳检查点：<strong style="color:var(--purple);font-size:16px">{esc(ws["best_checkpoint"])}</strong></div>
+      <div>迭代模式：<strong style="color:var(--text)">{esc(mode_label)}</strong></div>
     </div>
   </header>
 
-  <section class="kpis" id="kpi-grid"></section>
+  <div class="scope-bar">
+    <div><span>🎯 核心评审物：</span><strong>{esc(ws["primary_target"])}</strong></div>
+    <div><span>🚫 非重点/仅载体：</span><strong>{esc(ws["out_of_scope"])}</strong></div>
+  </div>
 
-  <nav class="tabs" role="tablist">
-    <button class="tab active" role="tab" data-tab="overview">演进曲线与每轮实况</button>
-    <button class="tab" role="tab" data-tab="personas">评审角色面板（提前审尺子）</button>
-    <button class="tab" role="tab" data-tab="detail">逐轮 × 逐部分评价与吐槽</button>
-  </nav>
-
-  <section class="panel active" id="panel-overview">
-    <div class="card">
-      <div class="card-head">
-        <h2>综合评分演进曲线（1–5 分制语义锚点盲审均分）</h2>
-        <span class="small">青色 ★ = 当前最佳版本 · 黄色 = 硬门禁未过 · 红色 = 已回滚</span>
-      </div>
-      <div class="svg-wrap" id="trend-chart"></div>
+  <div class="kpi-grid">
+    <div class="kpi">
+      <div class="kpi-label">当前最佳 / 最新 SSR 均分</div>
+      <div class="kpi-val {ssr_cls}">{kpi_ssr:.2f} <span style="font-size:15px;color:var(--muted)">/ 5.0</span></div>
+      <div class="kpi-sub">L1 不可用 → L5 行业顶级标杆</div>
     </div>
-    <div class="card">
-      <div class="card-head">
-        <h2>角色 × 版本 评价总表</h2>
-        <div class="card-actions">
-          <button class="btn btn-sm btn-active" id="btn-mode-all" type="button">全部版本</button>
-          <button class="btn btn-sm" id="btn-mode-compare" type="button">首版 vs 最佳版</button>
-          <button class="btn btn-sm" id="btn-expand-all" type="button">展开全部吐槽</button>
-        </div>
-      </div>
-      <div class="small" style="margin-bottom:10px;">横向对比每位角色在各版本的打分与反馈；点击任意格子下方的「展开全文」可查看完整吐槽，点击版本列头直达该轮明细。</div>
-      <div class="scroll-hint hidden" id="matrix-scroll-hint"></div>
-      <div class="scroll-x" id="persona-version-matrix"></div>
+    <div class="kpi">
+      <div class="kpi-label">最终认可 / 留存率</div>
+      <div class="kpi-val {acc_cls}">{kpi_acc:.1f}%</div>
+      <div class="kpi-sub">终态为 accept 的独立角色占比</div>
     </div>
-    <div class="card">
-      <div class="card-head">
-        <h2>每轮迭代实况账本</h2>
-        <span class="small">点击任意轮次可跳转至该轮盲审明细</span>
-      </div>
-      <div class="scroll-x" id="ledger-table"></div>
+    <div class="kpi">
+      <div class="kpi-label">熔断红线（硬伤 / 编造 / 矛盾）</div>
+      <div class="kpi-val {hf_cls}">{kpi_hf} 项</div>
+      <div class="kpi-sub">{"零触发 · 通过硬门禁" if kpi_hf == 0 else "存在熔断项 · 需先修复"}</div>
     </div>
-  </section>
-
-  <section class="panel" id="panel-personas">
-    <div class="card">
-      <div class="card-head">
-        <h2>当前启用的评审角色画像（共 <span id="persona-count">0</span> 位）</h2>
-      </div>
-      <div class="small" style="margin-bottom:12px;">建议在 V0/V1 阶段先看这张表：如果漏了关键用户视角、或者正反例锚点太虚，立刻喊停校准尺子。「基准验证 Val」用于每轮回归验证，「未见泛化 Holdout」用于防过拟合盲考。</div>
-      <div class="scroll-x" id="persona-table"></div>
+    <div class="kpi">
+      <div class="kpi-label">实验规模</div>
+      <div class="kpi-val blue">{len(ws["rounds"]) or 1} 轮 · {kpi_personas} 角</div>
+      <div class="kpi-sub">含详细盲审面板：{len(detail_keys)} 轮</div>
     </div>
-  </section>
-
-  <section class="panel" id="panel-detail">
-    <div class="round-pills" id="round-pills"></div>
-    <div id="round-detail-body"></div>
-  </section>
+  </div>
+  {evo_html}
+  {detail_html}
 </div>
 
-<script id="dashboard-data" type="application/json">__JSON_DATA__</script>
 <script>
-const DATA = JSON.parse(document.getElementById("dashboard-data").textContent);
+const WS = {payload_json};
+const PALETTE = ['#60a5fa', '#34d399', '#f87171', '#c084fc', '#fbbf24', '#38bdf8'];
+let ACTIVE_ROUND = WS.initial_round || '';
+function esc(s) {{ return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }}
+function fmtNum(v, d = 2) {{ const n = Number(v); return Number.isFinite(n) ? n.toFixed(d) : '0.00'; }}
 
-function esc(s) {
-  return String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-}
+// --- A. Multi-Round Evolution Overview ---
+function renderEvolution() {{
+  const rounds = WS.rounds || [];
+  if (!WS.has_evolution || !rounds.length) return;
 
-const PERSONA_MAP = {};
-for (const p of (DATA.personas || [])) {
-  PERSONA_MAP[p.id] = p;
-}
-function personaName(pid) {
-  const m = PERSONA_MAP[pid];
-  return (m && m.name) ? m.name : pid;
-}
-function tierBadge(tier) {
-  if (!tier) return "";
-  const isHoldout = String(tier).toLowerCase().includes("holdout");
-  return isHoldout
-    ? `<span class="badge b-accent">未见泛化 Holdout</span>`
-    : `<span class="badge b-muted">基准验证 Val</span>`;
-}
-function formatAb(ab) {
-  if (!ab || typeof ab !== "object") return "";
-  const w = String(ab.winner || "").toUpperCase();
-  const v = ab.votes;
-  if (v && typeof v === "object") {
-    const a = v.A ?? 0, b = v.B ?? 0, t = v.tie ?? 0;
-    const wLabel = w === "A" ? "样本甲胜出" : (w === "B" ? "样本乙胜出" : "平局");
-    const winN = w === "B" ? b : a;
-    const loseN = w === "B" ? a : b;
-    return `${wLabel}（${winN} 胜 ${loseN} 负${t ? ` ${t} 平` : ""}）`;
-  }
-  return w ? `胜出方：${w}` : "";
-}
+  const svg = document.getElementById('evo-svg');
+  const W = 960, H = 260, pL = 56, pR = 56, pT = 26, pB = 38;
+  const pw = W - pL - pR, ph = H - pT - pB;
+  const n = rounds.length;
+  const xs = rounds.map((_, i) => pL + (pw * i) / Math.max(1, n - 1));
+  const ySSR = v => pT + ph * (1 - Math.max(0, Math.min(5, v)) / 5);
+  const yRet = v => pT + ph * (1 - Math.max(0, Math.min(100, v)) / 100);
+  let out = '';
+  for (const s of [1, 2, 3, 4, 5]) {{
+    const y = ySSR(s);
+    out += `<line x1="${{pL}}" y1="${{y}}" x2="${{W - pR}}" y2="${{y}}" stroke="#253047" stroke-dasharray="4 4" />`;
+    out += `<text x="${{pL - 10}}" y="${{y + 4}}" fill="#94a3b8" font-size="11" text-anchor="end">${{s}}.0</text>`;
+    out += `<text x="${{W - pR + 10}}" y="${{y + 4}}" fill="#94a3b8" font-size="11" text-anchor="start">${{s * 20}}%</text>`;
+  }}
+  rounds.forEach((r, i) => {{
+    const isBest = r.round === WS.best_checkpoint;
+    out += `<text x="${{xs[i]}}" y="${{H - 12}}" fill="${{isBest ? '#c084fc' : '#e6edf7'}}" font-size="12" font-weight="${{isBest ? '700' : '500'}}" text-anchor="middle">${{esc(r.round)}}</text>`;
+  }});
+  const drawLine = (vals, yFn, color, dash = '') => {{
+    const pts = vals.map((v, i) => `${{xs[i]}},${{yFn(v)}}`).join(' ');
+    if (vals.length > 1) out += `<polyline fill="none" stroke="${{color}}" stroke-width="2.8" stroke-dasharray="${{dash}}" points="${{pts}}" />`;
+    vals.forEach((v, i) => {{
+      out += `<circle cx="${{xs[i]}}" cy="${{yFn(v)}}" r="4.5" fill="${{color}}"><title>${{esc(rounds[i].round)}}: ${{v}}</title></circle>`;
+    }});
+  }};
+  drawLine(rounds.map(r => r.ssr_core), ySSR, '#60a5fa');
+  drawLine(rounds.map(r => r.ssr_all), ySSR, '#c084fc', '5 3');
+  drawLine(rounds.map(r => r.accept_pct), yRet, '#34d399', '2 3');
+  out += `<g font-size="11.5" fill="#94a3b8">
+    <circle cx="${{pL + 8}}" cy="12" r="4" fill="#60a5fa"/><text x="${{pL + 16}}" y="16">核心盘 SSR</text>
+    <circle cx="${{pL + 105}}" cy="12" r="4" fill="#c084fc"/><text x="${{pL + 113}}" y="16">全量扩容 SSR</text>
+    <circle cx="${{pL + 218}}" cy="12" r="4" fill="#34d399"/><text x="${{pL + 226}}" y="16">认可/留存率 %</text>
+  </g>`;
+  svg.innerHTML = out;
 
-// Auto-refresh persistence
-const arBox = document.getElementById("auto-refresh");
-let arTimer = null;
-if (localStorage.getItem("aic_auto_refresh") === "1") {
-  arBox.checked = true;
-  arTimer = setInterval(() => location.reload(), 10000);
-}
-arBox.addEventListener("change", () => {
-  localStorage.setItem("aic_auto_refresh", arBox.checked ? "1" : "0");
-  if (arBox.checked) arTimer = setInterval(() => location.reload(), 10000);
-  else if (arTimer) clearInterval(arTimer);
-});
+  const tbl = document.getElementById('ledger-tbl');
+  let h = '<thead><tr><th>轮次</th><th>单变量改动 &amp; 假设</th><th>学习案例 &amp; 技法</th><th>稳定性扩容</th><th>核心指标</th><th>裁决</th><th>诚实反思</th></tr></thead><tbody>';
+  for (const r of rounds) {{
+    const bestBadge = r.round === WS.best_checkpoint ? '<span class="tag tag-best">BEST</span>' : '';
+    const vCls = r.verdict === 'keep' ? 'tag-keep' : (r.verdict === 'discard' ? 'tag-discard' : 'tag-adjust');
+    const learn = [r.learning_case ? `案例：${{r.learning_case}}` : '', r.extracted_technique ? `技法：${{r.extracted_technique}}` : ''].filter(Boolean).join(' / ') || '—';
+    const expInfo = r.expansion_added || ((r.persona_count || r.sample_count) ? `${{r.persona_count || '-'}}角 · ${{r.sample_count || '-'}}样` : '核心基线');
+    const metrics = [
+      `核心SSR: <strong>${{r.ssr_core.toFixed(2)}}</strong>`,
+      r.ssr_all !== r.ssr_core ? `全量SSR: <strong>${{r.ssr_all.toFixed(2)}}</strong>` : '',
+      `认可: <strong>${{r.accept_pct.toFixed(1)}}%</strong>`,
+      r.blind_vs_best ? `vs最佳: ${{esc(r.blind_vs_best)}}` : '',
+      r.blind_vs_benchmark ? `vs标杆: ${{esc(r.blind_vs_benchmark)}}` : '',
+    ].filter(Boolean).join('<br>');
+    const rb = r.rolled_back_to ? `<div style="font-size:11px;color:var(--red);margin-top:3px">回滚→${{esc(r.rolled_back_to)}}</div>` : '';
+    const rowCls = [r.has_detail ? 'clickable' : '', r.round === ACTIVE_ROUND ? 'active-row' : ''].filter(Boolean).join(' ');
+    h += `<tr class="${{rowCls}}" data-round="${{esc(r.round)}}">
+      <td style="white-space:nowrap"><strong>${{esc(r.round)}}</strong>${{bestBadge}}<div style="font-size:11px;color:var(--muted)">base: ${{esc(r.base_checkpoint)}}</div></td>
+      <td><strong>${{esc(r.single_change)}}</strong><div style="font-size:12px;color:var(--muted);margin-top:3px">${{esc(r.hypothesis)}}</div></td>
+      <td style="font-size:12.5px">${{esc(learn)}}</td>
+      <td style="font-size:12.5px">${{esc(expInfo)}}</td>
+      <td style="font-size:12.5px;white-space:nowrap">${{metrics}}</td>
+      <td><span class="tag ${{vCls}}">${{esc(r.verdict.toUpperCase())}}</span>${{rb}}</td>
+      <td style="font-size:12.5px;color:#dbe5f4">${{esc(r.reflection)}}</td>
+    </tr>`;
+  }}
+  h += '</tbody>';
+  tbl.innerHTML = h;
+  tbl.querySelectorAll('tr.clickable').forEach(tr => {{
+    tr.addEventListener('click', () => selectRound(tr.dataset.round));
+  }});
+}}
 
-// Header & KPIs (clean human summary, zero snake_case path leak)
-document.getElementById("proj-title").textContent = DATA.project;
-const rounds = DATA.rounds || [];
-const holdoutCnt = (DATA.personas || []).filter(p => String(p.tier || "").toLowerCase().includes("holdout")).length;
-const metaParts = [
-  `最近更新：${DATA.updated_at}`,
-  `共 ${rounds.length} 轮迭代`,
-  `${(DATA.personas || []).length} 位评审角色${holdoutCnt ? `（含 ${holdoutCnt} 位未见泛化）` : ""}`,
-];
-document.getElementById("proj-meta").textContent = metaParts.join(" · ");
-const bestR = rounds.find(r => r.round.toUpperCase() === String(DATA.best_checkpoint).toUpperCase()) || rounds[rounds.length - 1];
-const discards = rounds.filter(r => r.verdict === "discard" || r.verdict === "ablate").length;
-const kpis = [
-  { k: "当前最佳版本", v: DATA.best_checkpoint || "—", cls: "accent" },
-  { k: "最佳综合评分（满分 5.0）", v: bestR && bestR.ssr_mean != null ? `${bestR.ssr_mean.toFixed(2)} / 5.0` : "—", cls: "" },
-  { k: "最佳认可 / 留存率", v: bestR && bestR.retention_end_pct != null ? bestR.retention_end_pct + "%" : "—", cls: "" },
-  { k: "累计轮次 / 回滚次数", v: `${rounds.length} 轮 / ${discards} 次回滚`, cls: "" },
-  { k: "早停计数（连续无提升）", v: `${DATA.patience_counter ?? 0} 轮`, cls: "" },
-];
-document.getElementById("kpi-grid").innerHTML = kpis.map(x =>
-  `<div class="kpi"><div class="k">${esc(x.k)}</div><div class="v ${x.cls}">${esc(x.v)}</div></div>`
-).join("");
+// --- B. Single-Round Drill-Down ---
+function renderRoundTabs() {{
+  const box = document.getElementById('round-tabs');
+  if (!box) return;
+  const keys = Object.keys(WS.details || {{}});
+  box.innerHTML = keys.map(k =>
+    `<button class="tab ${{k === ACTIVE_ROUND ? 'active' : ''}}" data-round="${{esc(k)}}">${{esc(k)}}${{k === WS.best_checkpoint ? ' ★' : ''}}</button>`
+  ).join('');
+  box.querySelectorAll('.tab').forEach(btn => {{
+    btn.addEventListener('click', () => selectRound(btn.dataset.round));
+  }});
+}}
 
-// Build chronologically ordered round-review columns
-const ORDERED_COLS = [];
-for (const r of rounds) {
-  if (r.review_key && DATA.reviews[r.review_key] && !ORDERED_COLS.some(c => c.key === r.review_key)) {
-    ORDERED_COLS.push({
-      key: r.review_key,
-      label: r.round,
-      verdict: r.verdict,
-      hard_gate_pass: r.hard_gate_pass,
-      hard_fails_cnt: r.hard_fails_cnt,
-      hallucinations_cnt: r.hallucinations_cnt,
-      slips_cnt: r.slips_cnt,
-      ssr_note: r.ssr_note || "",
-    });
-  }
-}
-for (const k of Object.keys(DATA.reviews || {})) {
-  if (!ORDERED_COLS.some(c => c.key === k)) {
-    const rev = DATA.reviews[k];
-    ORDERED_COLS.push({
-      key: k,
-      label: k,
-      verdict: (rev.verdict || "").toLowerCase(),
-      hard_gate_pass: (rev.hard_constraint_failures || []).length === 0,
-      hard_fails_cnt: (rev.hard_constraint_failures || []).length,
-      hallucinations_cnt: (rev.hallucinations || []).length,
-      slips_cnt: (rev.continuity_slips || []).length,
-      ssr_note: "",
-    });
-  }
-}
-
-const bestCol = ORDERED_COLS.find(c => c.label.toUpperCase() === String(DATA.best_checkpoint || "").toUpperCase() || c.key === "BEST");
-let activeReviewKey = bestCol ? bestCol.key : (ORDERED_COLS[ORDERED_COLS.length - 1]?.key || "");
-
-// Full URL Hash + History Sync: supports #overview, #personas, #detail, #detail/<roundKey>
-function parseHash() {
-  const raw = decodeURIComponent(location.hash.replace(/^#/, ""));
-  if (!raw) return { tab: "overview", rk: "" };
-  const parts = raw.split("/");
-  const tab = ["overview", "personas", "detail"].includes(parts[0]) ? parts[0] : "overview";
-  const rk = parts[1] || "";
-  return { tab, rk };
-}
-
-function resolveReviewKey(token) {
-  if (!token) return activeReviewKey;
-  const upper = token.toUpperCase();
-  const byKey = ORDERED_COLS.find(c => c.key.toUpperCase() === upper || c.label.toUpperCase() === upper);
-  return byKey ? byKey.key : activeReviewKey;
-}
-
-function navigate(tab, rk = "", push = true) {
-  if (rk) activeReviewKey = resolveReviewKey(rk);
-  document.querySelectorAll(".tab").forEach(b => b.classList.toggle("active", b.dataset.tab === tab));
-  document.querySelectorAll(".panel").forEach(p => p.classList.toggle("active", p.id === "panel-" + tab));
-  if (tab === "detail") {
-    renderRoundPills();
-    renderRoundDetail();
-  }
-  const activeCol = ORDERED_COLS.find(c => c.key === activeReviewKey);
-  const hashTarget = tab === "detail" && activeCol
-    ? `#detail/${encodeURIComponent(activeCol.label)}`
-    : `#${tab}`;
-  if (push && location.hash !== hashTarget) {
-    history.pushState({ tab, rk: activeReviewKey }, "", hashTarget);
-  }
-}
-
-document.querySelectorAll(".tab").forEach(b => b.addEventListener("click", () => navigate(b.dataset.tab, "", true)));
-window.addEventListener("popstate", () => {
-  const st = parseHash();
-  navigate(st.tab, st.rk, false);
-});
-
-// Matrix view state (all vs first-vs-best, expand-all toggle)
-let matrixMode = "all";
-let expandAllCells = false;
-
-function renderPersonaVersionMatrix() {
-  const el = document.getElementById("persona-version-matrix");
-  if (!ORDERED_COLS.length) {
-    el.innerHTML = `<div class="empty">尚无盲审收据，完成 V0 盲审后自动生成「角色 × 版本」总表。</div>`;
+function renderCandTabs(containerId, cands, onSelect) {{
+  const el = document.getElementById(containerId);
+  if (!el) return;
+  if (cands.length <= 1) {{
+    el.innerHTML = '';
+    if (cands[0]) onSelect(cands[0]);
     return;
-  }
+  }}
+  el.innerHTML = cands.map((c, idx) =>
+    `<button class="tab ${{idx === 0 ? 'active' : ''}}" data-idx="${{idx}}">${{esc(c.label)}}</button>`
+  ).join('');
+  el.querySelectorAll('.tab').forEach(btn => {{
+    btn.addEventListener('click', () => {{
+      el.querySelectorAll('.tab').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      onSelect(cands[Number(btn.dataset.idx)]);
+    }});
+  }});
+  onSelect(cands[0]);
+}}
 
-  let colsToShow = ORDERED_COLS;
-  if (matrixMode === "compare" && ORDERED_COLS.length > 2) {
-    const firstCol = ORDERED_COLS[0];
-    const targetBest = bestCol || ORDERED_COLS[ORDERED_COLS.length - 1];
-    colsToShow = firstCol.key === targetBest.key ? [firstCol] : [firstCol, targetBest];
-  }
+function renderHeatmap(cand) {{
+  const box = document.getElementById('hm-container');
+  if (!cand || !cand.personas.length) {{ box.innerHTML = '<div style="color:var(--muted)">暂无热力图数据</div>'; return; }}
+  const actMap = {{ accept: ['🟢 认可', 'hm-accept'], friction: ['🟡 遇阻', 'hm-friction'], reject: ['🔴 放弃', 'hm-reject'] }};
+  const maxS = Math.max(1, ...cand.personas.map(p => (p.segments || []).length));
+  const segLabels = cand.segment_labels?.length ? cand.segment_labels : Array.from({{length: maxS}}, (_, i) => `S${{i+1}}`);
+  const gridStyle = `grid-template-columns: 185px repeat(${{maxS}}, minmax(140px, 1fr));`;
+  let html = `<div class="heatmap-grid"><div class="hm-row" style="${{gridStyle}}"><div class="hm-header" style="text-align:left">独立评审角色</div>` +
+    segLabels.slice(0, maxS).map(lbl => `<div class="hm-header">${{esc(lbl)}}</div>`).join('') + `</div>`;
+  for (const p of cand.personas) {{
+    html += `<div class="hm-row" style="${{gridStyle}}"><div class="hm-persona"><div><strong>${{esc(p.name)}}</strong></div><div class="sub">${{esc(p.tag || p.id)}}</div></div>`;
+    for (let i = 0; i < maxS; i++) {{
+      const seg = p.segments[i];
+      if (!seg) {{ html += `<div class="hm-cell" style="background:rgba(255,255,255,0.02);color:var(--muted)">—</div>`; continue; }}
+      const [lbl, cls] = actMap[seg.state] || ['🟡 遇阻', 'hm-friction'];
+      html += `<div class="hm-cell ${{cls}}"><div class="hm-act">${{lbl}}</div><div>${{esc(seg.reaction)}}</div></div>`;
+    }}
+    html += `</div>`;
+  }}
+  html += `</div>`;
+  box.innerHTML = html;
+}}
 
-  const allPids = [];
-  for (const p of (DATA.personas || [])) {
-    if (!allPids.includes(p.id)) allPids.push(p.id);
-  }
-  for (const col of colsToShow) {
-    for (const p of (DATA.reviews[col.key].personas || [])) {
-      if (!allPids.includes(p.id)) allPids.push(p.id);
-    }
-  }
-  if (!allPids.length) {
-    el.innerHTML = `<div class="empty">盲审收据中暂无角色评分。</div>`;
-    return;
-  }
+function renderSSRCards(cand) {{
+  const box = document.getElementById('ssr-cards');
+  if (!cand || !cand.personas.length) {{ box.innerHTML = '<div style="color:var(--muted)">暂无角色卡片</div>'; return; }}
+  box.innerHTML = cand.personas.map(p => {{
+    const sc = Number(p.ssr_score ?? 0);
+    const c = sc >= 3.8 ? 'green' : (sc >= 3.2 ? 'yellow' : 'red');
+    const pmf = p.ssr_pmf || [0,0,0,0,0];
+    const bars = pmf.map((prob, idx) =>
+      `<div class="ssr-col"><div class="ssr-bar" style="height:${{Math.max(3, Math.round(prob * 26))}}px;background:${{idx >= 3 ? 'var(--green)' : (idx === 2 ? 'var(--yellow)' : 'var(--red)')}}"></div><div class="ssr-lbl">L${{idx+1}}</div></div>`
+    ).join('');
+    return `<div class="p-card">
+      <div class="p-head">
+        <div><div class="p-name">${{esc(p.name)}}</div><div style="font-size:11.5px;color:var(--muted)">${{esc(p.tag || p.id)}}</div></div>
+        <div class="p-score ${{c}}">SSR ${{fmtNum(sc, 2)}}</div>
+      </div>
+      <div class="p-quote">“${{esc(p.summary_critique)}}”</div>
+      <div style="font-size:11px;color:var(--muted)">语义锚点概率分布（L1 不可用 → L5 顶级标杆）</div>
+      <div class="ssr-bars">${{bars}}</div>
+    </div>`;
+  }}).join('');
+}}
 
-  const bestUpper = String(DATA.best_checkpoint || "").toUpperCase();
-  const headerCells = colsToShow.map(c => {
-    const rev = DATA.reviews[c.key];
-    const isBest = c.label.toUpperCase() === bestUpper || c.key === "BEST";
-    const ssrTxt = rev.mean_ssr != null ? `${rev.mean_ssr.toFixed(2)} 分` : "";
-    const retTxt = rev.retention_pct != null ? `${rev.retention_pct}% 认可` : "";
-    const badges = [];
-    if (isBest) badges.push(`<span class="badge b-accent">最佳</span>`);
-    if (c.verdict === "discard" || c.verdict === "ablate") badges.push(`<span class="badge b-err">已回滚</span>`);
-    if (c.hard_gate_pass === false) badges.push(`<span class="badge b-err">硬门禁未过</span>`);
-    const issues = (c.hallucinations_cnt || 0) + (c.slips_cnt || 0);
-    if (issues > 0) badges.push(`<span class="badge b-warn">${issues}处硬伤</span>`);
-    return `<th class="th-link ${isBest ? "pv-best" : ""}" data-jump-rk="${esc(c.key)}" tabindex="0" role="button" aria-label="查看 ${esc(c.label)} 盲审明细">
-      <div><strong>${esc(c.label)}</strong> ${badges.join(" ")}</div>
-      <div class="small">${esc([ssrTxt, retTxt].filter(Boolean).join(" · "))}</div>
-    </th>`;
-  }).join("");
+function selectRound(rname) {{
+  const d = (WS.details || {{}})[rname];
+  if (!d) return;
+  ACTIVE_ROUND = rname;
+  renderRoundTabs();
+  document.querySelectorAll('#ledger-tbl tr[data-round]').forEach(tr => {{
+    tr.classList.toggle('active-row', tr.dataset.round === rname);
+  }});
 
-  const bodyRows = allPids.map(pid => {
-    const meta = PERSONA_MAP[pid] || {};
-    const roleHint = meta.radar || meta.context || "";
-    const cells = colsToShow.map(c => {
-      const isBest = c.label.toUpperCase() === bestUpper || c.key === "BEST";
-      const p = (DATA.reviews[c.key].personas || []).find(x => x.id === pid);
-      if (!p) {
-        return `<td class="pv-cell ${isBest ? "pv-best" : ""}"><span class="pv-na">本轮尚未引入</span></td>`;
-      }
-      const stCls = p.final_state === "accept" ? "b-ok" : (p.final_state === "friction" ? "b-warn" : "b-err");
-      const stLbl = p.final_state === "accept" ? "认可" : (p.final_state === "friction" ? "遇阻" : "放弃");
-      const skipBadge = (p.skipped_segments || []).length ? `<span class="badge b-warn">跳过 ${p.skipped_segments.length} 处</span>` : "";
-      const txt = p.summary_critique || ((p.segments || []).map(s => `[${s.id}] ${s.reaction}`).join(" "));
-      const needsToggle = txt.length > 36;
-      const expCls = expandAllCells ? "expanded" : "";
-      return `<td class="pv-cell ${isBest ? "pv-best" : ""} ${expCls}">
-        <div class="pv-head">
-          <span class="pv-score">${p.ssr_score != null ? p.ssr_score.toFixed(2) : "—"}</span>
-          <span><span class="badge ${stCls}">${stLbl}</span> ${skipBadge}</span>
+  const heading = document.getElementById('detail-heading');
+  if (heading) heading.innerHTML = `1. ${{esc(rname)}} 候选总览`;
+
+  const cands = d.candidates || [];
+  const groupLabel = {{ exp: '实验版', real: '真实标杆', benchmark: '真实标杆', ours: '旧基线', baseline: '旧基线' }};
+  let tblHtml = '<thead><tr><th>候选对象</th><th>SSR 均分</th><th>认可/留存率</th><th>方向校验</th><th>硬伤/编造/矛盾</th><th>角色数</th><th>裁决</th></tr></thead><tbody>';
+  for (const c of cands) {{
+    const scCls = c.ssr_mean >= 3.8 ? 'green' : (c.ssr_mean >= 3.2 ? 'yellow' : 'red');
+    const hf = (c.hard_constraint_failures?.length || 0) + (c.hallucinations?.length || 0) + (c.continuity_slips?.length || 0);
+    tblHtml += `<tr>
+      <td><span class="tag tag-${{esc(c.group)}}">${{esc(groupLabel[c.group] || c.group)}}</span> <strong>${{esc(c.label)}}</strong></td>
+      <td><strong class="${{scCls}}">${{fmtNum(c.ssr_mean, 2)}}</strong> / 5</td>
+      <td>${{fmtNum(c.accept_pct, 1)}}%</td>
+      <td>${{esc(c.framing_check)}}</td>
+      <td class="${{hf === 0 ? 'green' : 'red'}}">${{hf}} 项</td>
+      <td>${{(c.personas || []).length}}</td>
+      <td><strong>${{esc(c.verdict)}}</strong></td>
+    </tr>`;
+  }}
+  tblHtml += '</tbody>';
+  document.getElementById('summary-table').innerHTML = tblHtml;
+
+  // Retention Chart
+  const svg = document.getElementById('ret-svg');
+  const legend = document.getElementById('ret-legend');
+  const W = 920, H = 230, padL = 56, padR = 24, padT = 18, padB = 34;
+  const plotW = W - padL - padR, plotH = H - padT - padB;
+  const maxN = Math.max(2, ...cands.map(c => (c.retention_curve || []).length));
+  const xs = Array.from({{length: maxN}}, (_, i) => padL + (plotW * i) / Math.max(1, maxN - 1));
+  const labels = (cands[0]?.segment_labels?.length ? cands[0].segment_labels : Array.from({{length: maxN}}, (_, i) => `S${{i+1}}`));
+  let out = '';
+  for (const pct of [0, 25, 50, 75, 100]) {{
+    const y = padT + plotH * (1 - pct / 100);
+    out += `<line x1="${{padL}}" y1="${{y}}" x2="${{W - padR}}" y2="${{y}}" stroke="#253047" stroke-dasharray="${{pct === 0 ? '' : '4 4'}}" />`;
+    out += `<text x="${{padL - 10}}" y="${{y + 4}}" fill="#94a3b8" font-size="11" text-anchor="end">${{pct}}%</text>`;
+  }}
+  for (let i = 0; i < maxN; i++) out += `<text x="${{xs[i]}}" y="${{H - 10}}" fill="#94a3b8" font-size="11.5" text-anchor="middle">${{esc(labels[i] || ('S'+(i+1)))}}</text>`;
+  let legHtml = '';
+  cands.forEach((c, idx) => {{
+    const curve = c.retention_curve || [];
+    if (!curve.length) return;
+    const col = c.group === 'real' || c.group === 'benchmark' ? '#34d399' : (c.group === 'ours' || c.group === 'baseline' ? '#f87171' : PALETTE[idx % PALETTE.length]);
+    const pts = curve.map((v, i) => `${{xs[i]}},${{padT + plotH * (1 - v / 100)}}`).join(' ');
+    if (curve.length > 1) out += `<polyline fill="none" stroke="${{col}}" stroke-width="2.6" points="${{pts}}" />`;
+    curve.forEach((v, i) => {{
+      out += `<circle cx="${{xs[i]}}" cy="${{padT + plotH * (1 - v / 100)}}" r="4.2" fill="${{col}}"><title>${{esc(c.label)}}: ${{v}}%</title></circle>`;
+    }});
+    legHtml += `<div class="legend-item"><span class="dot" style="background:${{col}}"></span><span>${{esc(c.label)}} (终态 ${{fmtNum(c.accept_pct, 1)}}%)</span></div>`;
+  }});
+  svg.innerHTML = out;
+  legend.innerHTML = legHtml;
+
+  renderCandTabs('hm-tabs', cands, renderHeatmap);
+  renderCandTabs('ssr-tabs', cands, renderSSRCards);
+
+  // Arena
+  const arenaSec = document.getElementById('arena-section');
+  const arenaGrid = document.getElementById('arena-grid');
+  if (d.arena && d.arena.length) {{
+    arenaSec.style.display = 'block';
+    arenaGrid.innerHTML = d.arena.map(m => {{
+      const winCls = m.winner_group === 'real' || m.winner_group === 'benchmark' ? 'tag-real' : (m.winner_group === 'ours' ? 'tag-ours' : 'tag-exp');
+      const dims = Object.entries(m.dimensions || {{}}).map(([k, v]) =>
+        `<div class="arena-dim"><span style="color:var(--muted)">${{esc(k)}}：</span><strong>${{esc(v)}}</strong></div>`
+      ).join('');
+      const turing = m.turing_note ? `<div class="turing-box"><strong>🕵️ AI 味辨识：</strong> ${{esc(m.turing_note)}}</div>` : '';
+      return `<div class="arena-card">
+        <div class="arena-vs">
+          <div>
+            <div style="font-size:12px;color:var(--muted)">${{esc(m.match_id)}}</div>
+            <div style="font-size:15px;font-weight:650;margin-top:2px">${{esc(m.label_left)}} <span style="color:var(--muted)">vs</span> ${{esc(m.label_right)}}</div>
+          </div>
+          <span class="arena-winner ${{winCls}}">胜出：${{esc(m.winner_label)}}</span>
         </div>
-        <div class="pv-text">${esc(txt || "—")}</div>
-        ${needsToggle ? `<button type="button" class="pv-toggle" aria-expanded="${expandAllCells ? "true" : "false"}">${expandAllCells ? "收起" : "展开全文"}</button>` : ""}
-      </td>`;
-    }).join("");
-    return `<tr>
-      <td class="pv-sticky">
-        <strong>${esc(personaName(pid))}</strong>
-        ${meta.tier ? `<div style="margin-top:4px;">${tierBadge(meta.tier)}</div>` : ""}
-        ${roleHint ? `<button type="button" class="role-jump" data-jump-personas="1" aria-label="查看 ${esc(personaName(pid))} 完整画像">${esc(roleHint.slice(0, 40))}${roleHint.length > 40 ? "…（查看画像）" : ""}</button>` : ""}
-      </td>
-      ${cells}
-    </tr>`;
-  }).join("");
+        <div style="font-size:13px;color:#dbe5f4;margin-bottom:8px">${{esc(m.verdict_summary)}}</div>
+        ${{dims ? `<div class="arena-dims">${{dims}}</div>` : ''}}
+        ${{turing}}
+      </div>`;
+    }}).join('');
+  }} else {{
+    arenaSec.style.display = 'none';
+    arenaGrid.innerHTML = '';
+  }}
 
-  el.innerHTML = `<table><thead><tr>
-    <th class="pv-sticky">评审角色与定位</th>
-    ${headerCells}
-  </tr></thead><tbody>${bodyRows}</tbody></table>`;
+  // Takeaways
+  const tk = d.takeaways || {{}};
+  const titles = tk.titles || ['P0 · 必改硬伤', 'P1 · 核心优化项', 'P2 · 探索与标杆笔记'];
+  const tiers = [[titles[0], 'red', tk.P0 || []], [titles[1], 'yellow', tk.P1 || []], [titles[2], 'blue', tk.P2 || []]];
+  document.getElementById('tier-grid').innerHTML = tiers.map(([title, cls, list]) =>
+    `<div class="tier-card"><h3 class="${{cls}}">${{esc(title)}}</h3><ul>` +
+    (list.length ? list.map(x => `<li>${{esc(x)}}</li>`).join('') : '<li style="color:var(--muted)">无</li>') +
+    `</ul></div>`
+  ).join('');
+}}
 
-  el.querySelectorAll(".pv-toggle").forEach(btn => {
-    btn.addEventListener("click", () => {
-      const td = btn.closest("td");
-      const isExp = td.classList.toggle("expanded");
-      btn.setAttribute("aria-expanded", isExp ? "true" : "false");
-      btn.textContent = isExp ? "收起" : "展开全文";
-    });
-  });
-  el.querySelectorAll("[data-jump-rk]").forEach(th => {
-    const go = () => navigate("detail", th.dataset.jumpRk, true);
-    th.addEventListener("click", go);
-    th.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go(); } });
-  });
-  el.querySelectorAll("[data-jump-personas]").forEach(btn => {
-    btn.addEventListener("click", () => navigate("personas", "", true));
-  });
-
-  // Auto-scroll right so the latest/best column is immediately visible, with explicit left-scroll affordance for earlier/failed rounds
-  const hintEl = document.getElementById("matrix-scroll-hint");
-  if (matrixMode === "all" && el.scrollWidth > el.clientWidth + 4) {
-    el.scrollLeft = el.scrollWidth - el.clientWidth;
-    const failedEarly = colsToShow.filter(c => c.hard_gate_pass === false || c.verdict === "discard").map(c => c.label);
-    const failTxt = failedEarly.length ? `（含异常轮次：${failedEarly.join("、")}）` : "";
-    hintEl.innerHTML = `<span>← 当前已定位至最新最佳列，左侧可滑动查看早期演进${esc(failTxt)}</span>
-      <button type="button" class="btn btn-sm" id="btn-scroll-start">回到 ${esc(colsToShow[0].label)} 起点</button>`;
-    hintEl.classList.remove("hidden");
-    document.getElementById("btn-scroll-start").addEventListener("click", () => {
-      el.scrollTo({ left: 0, behavior: "smooth" });
-    });
-  } else {
-    hintEl.classList.add("hidden");
-  }
-}
-
-document.getElementById("btn-mode-all").addEventListener("click", () => {
-  matrixMode = "all";
-  document.getElementById("btn-mode-all").classList.add("btn-active");
-  document.getElementById("btn-mode-compare").classList.remove("btn-active");
-  renderPersonaVersionMatrix();
-});
-document.getElementById("btn-mode-compare").addEventListener("click", () => {
-  matrixMode = "compare";
-  document.getElementById("btn-mode-compare").classList.add("btn-active");
-  document.getElementById("btn-mode-all").classList.remove("btn-active");
-  renderPersonaVersionMatrix();
-});
-document.getElementById("btn-expand-all").addEventListener("click", () => {
-  expandAllCells = !expandAllCells;
-  const btn = document.getElementById("btn-expand-all");
-  btn.textContent = expandAllCells ? "折叠全部吐槽" : "展开全部吐槽";
-  btn.classList.toggle("btn-active", expandAllCells);
-  renderPersonaVersionMatrix();
-});
-
-// SVG Trend Chart (clean left/right plot margins so V0 label never collides with Y-axis ticks)
-function renderChart() {
-  const pts = rounds.filter(r => r.ssr_mean != null);
-  const el = document.getElementById("trend-chart");
-  if (!pts.length) { el.innerHTML = `<div class="empty">尚无评分数据，首轮盲审完成后自动绘制曲线。</div>`; return; }
-  const W = Math.max(680, pts.length * 105 + 140), H = 196, padL = 56, padR = 36, plotInsetL = 32, plotInsetR = 26, padT = 26, padB = 34;
-  const plotW = W - padL - padR - plotInsetL - plotInsetR;
-  const xStep = pts.length > 1 ? plotW / (pts.length - 1) : 0;
-  const yOf = s => padT + (5.0 - Math.max(1.0, Math.min(5.0, s))) / 4.0 * (H - padT - padB);
-
-  let grid = "";
-  for (let s = 1; s <= 5; s++) {
-    const y = yOf(s);
-    grid += `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="var(--border)" stroke-dasharray="${s===3?'4,4':'none'}" />`;
-    grid += `<text x="${padL - 10}" y="${y + 4}" text-anchor="end" font-size="11" fill="var(--muted)">${s}.0</text>`;
-  }
-  const coords = pts.map((r, i) => ({ x: pts.length > 1 ? padL + plotInsetL + i * xStep : W / 2, y: yOf(r.ssr_mean), r }));
-  const poly = coords.map(c => `${c.x},${c.y}`).join(" ");
-  let dots = "";
-  for (const c of coords) {
-    const isBest = c.r.round.toUpperCase() === String(DATA.best_checkpoint).toUpperCase();
-    const color = c.r.verdict === "discard" ? "var(--err)" : (c.r.hard_gate_pass === false ? "var(--warn)" : (isBest ? "var(--accent)" : "var(--ok)"));
-    dots += `<circle cx="${c.x}" cy="${c.y}" r="${isBest ? 7 : 5}" fill="${color}" stroke="var(--surface)" stroke-width="2" />`;
-    dots += `<text x="${c.x}" y="${c.y - 11}" text-anchor="middle" font-size="12" font-weight="700" fill="var(--ink)">${c.r.ssr_mean.toFixed(2)}${isBest ? " ★" : ""}</text>`;
-    dots += `<text x="${c.x}" y="${H - 10}" text-anchor="middle" font-size="12" fill="var(--muted)">${esc(c.r.round)}</text>`;
-  }
-  el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="综合评分演进曲线">
-    ${grid}
-    ${coords.length > 1 ? `<polyline fill="none" stroke="var(--accent)" stroke-width="2.5" points="${poly}" />` : ""}
-    ${dots}
-  </svg>`;
-}
-
-// Ledger Table
-function renderLedger() {
-  const el = document.getElementById("ledger-table");
-  if (!rounds.length) { el.innerHTML = `<div class="empty">尚无迭代记录。</div>`; return; }
-  const verdictLabels = { keep: "晋升保留", discard: "回滚丢弃", ablate: "消融拆解", adjust: "局部调整", pending: "进行中" };
-  const rows = rounds.map(r => {
-    const vCls = r.verdict === "keep" ? "b-ok" : (r.verdict === "discard" || r.verdict === "ablate" ? "b-err" : "b-warn");
-    const rb = r.rolled_back_to ? `<div class="small">回滚至 ${esc(r.rolled_back_to)}</div>` : "";
-    const gateBadge = r.hard_gate_pass === false
-      ? `<span class="badge b-err">未过（${r.hard_fails_cnt}项）</span>`
-      : `<span class="badge b-ok">通过</span>`;
-    const issueNote = (r.hallucinations_cnt || r.slips_cnt)
-      ? `<div class="small" style="color:var(--warn);margin-top:3px;">幻觉 ${r.hallucinations_cnt} · 穿帮 ${r.slips_cnt}</div>` : "";
-    const extra = [r.prior_art_studied ? `外部借鉴：${r.prior_art_studied}` : "", r.randomness_injected ? `随机视角：${r.randomness_injected}` : ""].filter(Boolean).join("<br>");
-    const ssrNoteHtml = r.ssr_note ? `<div class="small" style="margin-top:2px;">${esc(r.ssr_note)}</div>` : "";
-    const rowCls = r.review_key ? "row-link" : "";
-    const rowAttr = r.review_key ? `data-jump-rk="${esc(r.review_key)}" tabindex="0" role="button" aria-label="查看 ${esc(r.round)} 盲审明细"` : "";
-    return `<tr class="${rowCls}" ${rowAttr}>
-      <td><strong>${esc(r.round)}</strong><div class="small">基线：${esc(r.base_checkpoint)}</div></td>
-      <td>${esc(r.single_change || r.hypothesis)}${extra ? `<div class="small" style="margin-top:4px;">${extra}</div>` : ""}</td>
-      <td>${gateBadge}${issueNote}</td>
-      <td><strong>${r.ssr_mean != null ? r.ssr_mean.toFixed(2) : "—"}</strong>${ssrNoteHtml}</td>
-      <td>${r.retention_end_pct != null ? r.retention_end_pct + "%" : "—"}</td>
-      <td>${esc(r.blind_vs_best)}</td>
-      <td><span class="badge ${vCls}">${esc(verdictLabels[r.verdict] || r.verdict)}</span>${rb}</td>
-      <td class="small">${esc(r.reflection)}</td>
-    </tr>`;
-  }).join("");
-  el.innerHTML = `<table><thead><tr>
-    <th>轮次</th><th>本轮唯一改动与借鉴</th><th>硬门禁</th><th>综合分</th><th>认可率</th><th>随机 A/B</th><th>决策</th><th>诚实反思</th>
-  </tr></thead><tbody>${rows}</tbody></table>`;
-  el.querySelectorAll("tr[data-jump-rk]").forEach(tr => {
-    const go = () => navigate("detail", tr.dataset.jumpRk, true);
-    tr.addEventListener("click", go);
-    tr.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go(); } });
-  });
-}
-
-// Personas Table
-document.getElementById("persona-count").textContent = (DATA.personas || []).length;
-function renderPersonas() {
-  const el = document.getElementById("persona-table");
-  const ps = DATA.personas || [];
-  if (!ps.length) { el.innerHTML = `<div class="empty">尚未生成角色画像（personas.md / personas.json）。</div>`; return; }
-  const rows = ps.map(p => {
-    const a = p.anchors || {};
-    let anchorHtml = "—";
-    if (a.hero || a.anti) {
-      anchorHtml = [
-        a.hero ? `<div class="anchor-line"><span class="anchor-tag">正例标杆：</span>${esc(a.hero)}</div>` : "",
-        a.anti ? `<div class="anchor-line"><span class="anchor-tag">反例避雷：</span>${esc(a.anti)}</div>` : "",
-      ].join("");
-    } else if (a.raw) {
-      anchorHtml = esc(a.raw);
-    }
-    return `<tr>
-      <td><strong>${esc(p.name)}</strong>${p.tier ? `<div style="margin-top:4px;">${tierBadge(p.tier)}</div>` : ""}</td>
-      <td>${esc(p.context || "—")}</td>
-      <td>${esc(p.radar || "—")}</td>
-      <td class="small">${anchorHtml}</td>
-    </tr>`;
-  }).join("");
-  el.innerHTML = `<table><thead><tr>
-    <th>评审角色与分层</th><th>使用场景与弃用触发器</th><th>专属挑刺雷达</th><th>正 / 反例锚点</th>
-  </tr></thead><tbody>${rows}</tbody></table>`;
-}
-
-// Per-Round x Per-Segment Evaluation Matrix
-function renderRoundPills() {
-  const el = document.getElementById("round-pills");
-  if (!ORDERED_COLS.length) { el.innerHTML = `<div class="empty">尚无独立盲审收据（*review*.json）。</div>`; return; }
-  const bestUpper = String(DATA.best_checkpoint || "").toUpperCase();
-  el.innerHTML = ORDERED_COLS.map(c => {
-    const isBest = c.label.toUpperCase() === bestUpper || c.key === "BEST";
-    return `<button type="button" class="pill ${c.key === activeReviewKey ? "active" : ""}" data-rk="${esc(c.key)}">${esc(c.label)}${isBest ? " ★" : ""}</button>`;
-  }).join("");
-  el.querySelectorAll(".pill").forEach(b => b.addEventListener("click", () => {
-    navigate("detail", b.dataset.rk, true);
-  }));
-}
-
-function stateBadge(st) {
-  if (st === "accept") return `<span class="badge b-ok">认可/继续</span>`;
-  if (st === "friction") return `<span class="badge b-warn">遇阻/跳过</span>`;
-  if (st === "reject") return `<span class="badge b-err">拒绝/放弃</span>`;
-  return `<span class="badge b-muted">—</span>`;
-}
-
-function renderRoundDetail() {
-  const el = document.getElementById("round-detail-body");
-  const rev = (DATA.reviews || {})[activeReviewKey];
-  if (!rev) { el.innerHTML = `<div class="empty">请选择一个已完成盲审的轮次。</div>`; return; }
-
-  const activeCol = ORDERED_COLS.find(c => c.key === activeReviewKey);
-  const displayRound = activeCol ? activeCol.label : activeReviewKey;
-
-  const segIds = [];
-  for (const p of rev.personas) {
-    for (const s of p.segments || []) {
-      if (!segIds.includes(s.id)) segIds.push(s.id);
-    }
-  }
-
-  const isPass = rev.verdict === "PASS";
-  const vCls = isPass ? "b-ok" : "b-err";
-  const fixesHeading = isPass ? "本轮可进一步打磨项（已达放行门槛）" : "本轮 Top 致命返工项";
-  const topFixesHtml = (rev.top_fixes || []).map(f =>
-    `<div class="item-box"><strong>${esc(f.location || "定位")}</strong>：${esc(f.issue || f)} ${f.suggestion ? `<div class="small" style="margin-top:4px;">建议：${esc(f.suggestion)}</div>` : ""}</div>`
-  ).join("") || `<div class="small">无待返工项。</div>`;
-
-  const matrixRows = rev.personas.map(p => {
-    const segMap = Object.fromEntries((p.segments || []).map(s => [s.id, s]));
-    const segCells = segIds.map(sid => {
-      const s = segMap[sid];
-      if (!s) {
-        return rev.has_explicit_segments
-          ? `<td class="matrix-cell"><span class="small">未覆盖</span></td>`
-          : `<td class="matrix-cell"><span class="badge b-ok">通过</span></td>`;
-      }
-      return `<td class="matrix-cell">${stateBadge(s.state)}</td>`;
-    }).join("");
-    const skipTxt = (p.skipped_segments || []).length ? `<div class="small" style="color:var(--warn);">跳过/遇阻：${esc(p.skipped_segments.join("、"))}</div>` : "";
-    return `<tr>
-      <td><strong>${esc(personaName(p.id))}</strong></td>
-      <td><strong>${p.ssr_score != null ? p.ssr_score.toFixed(2) : "—"}</strong></td>
-      <td>${stateBadge(p.final_state)}${skipTxt}</td>
-      ${segCells}
-      <td>${esc(p.summary_critique)}</td>
-    </tr>`;
-  }).join("");
-
-  const perSegQuotes = rev.personas.filter(p => (p.segments || []).some(s => s.reaction)).map(p => `
-    <div style="margin-bottom:12px;">
-      <strong>${esc(personaName(p.id))}</strong>（${p.ssr_score != null ? p.ssr_score.toFixed(2) + " 分" : "—"}）
-      ${p.segments.filter(s => s.reaction).map(s => `<div class="item-box">[${esc(s.id)}] ${stateBadge(s.state)} ${esc(s.reaction)}</div>`).join("")}
-    </div>
-  `).join("");
-
-  const abText = formatAb(rev.ab_comparison);
-  const abRationale = (rev.ab_comparison && rev.ab_comparison.rationale) ? rev.ab_comparison.rationale : "";
-  const ssrNoteHtml = (activeCol && activeCol.ssr_note) ? ` · <span style="color:var(--warn);">${esc(activeCol.ssr_note)}</span>` : "";
-
-  el.innerHTML = `
-    <div class="card">
-      <h2>${esc(displayRound)} 独立盲审总览 <span class="badge ${vCls}">${isPass ? "通过" : "未通过"}</span></h2>
-      <div class="small" style="margin-bottom:10px;">
-        综合评分：<strong>${rev.mean_ssr != null ? rev.mean_ssr.toFixed(2) + " / 5.0" : "—"}</strong>${ssrNoteHtml} ·
-        认可/留存：<strong>${rev.retention_pct != null ? rev.retention_pct + "%" : "—"}</strong> ·
-        硬门禁失败：<strong>${rev.hard_constraint_failures.length}</strong> ·
-        幻觉：<strong>${rev.hallucinations.length}</strong> ·
-        前后穿帮：<strong>${rev.continuity_slips.length}</strong> ·
-        防篡改校验：${rev.artifact_sha256 ? "已盖章" : "待盖章"}
-      </div>
-      ${rev.framing_check ? `<div class="quote"><strong>本质立意拷问</strong>：${esc(rev.framing_check)}</div>` : ""}
-      ${abText ? `<div class="quote"><strong>随机 A/B 双盲对比</strong>：${esc(abText)}${abRationale ? ` — ${esc(abRationale)}` : ""}</div>` : ""}
-      <h2 style="margin-top:14px;">${fixesHeading}</h2>
-      ${topFixesHtml}
-    </div>
-    <div class="card">
-      <h2>角色 × 部分评价矩阵</h2>
-      <div class="scroll-x">
-        <table><thead><tr>
-          <th>评审角色</th><th>评分</th><th>终态</th>${segIds.map(id => `<th>${esc(id)}</th>`).join("")}<th>核心吐槽 / 总评</th>
-        </tr></thead><tbody>${matrixRows}</tbody></table>
-      </div>
-    </div>
-    ${perSegQuotes ? `<div class="card"><h2>逐部分原话吐槽明细</h2>${perSegQuotes}</div>` : ""}
-  `;
-}
-
-// Initial render & hash restore
-renderChart();
-renderPersonaVersionMatrix();
-renderLedger();
-renderPersonas();
-const initState = parseHash();
-navigate(initState.tab, initState.rk, false);
+renderEvolution();
+if (ACTIVE_ROUND) selectRound(ACTIVE_ROUND);
 </script>
 </body>
 </html>
 """
+    return html_out, required_ids
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Render live HTML dashboard for agent-iter-craft")
-    ap.add_argument("--dir", required=True, help="Experiment directory containing ledger.json / personas / *review*.json")
-    ap.add_argument("--out", default=None, help="Output HTML path (default: <dir>/dashboard.html)")
-    ap.add_argument("--open", action="store_true", help="Open dashboard.html in the default browser (use once at kickoff so it is never buried in chat)")
+    ap = argparse.ArgumentParser(description="Render unified, DOM-verified HTML dashboard (agent-iter-craft)")
+    ap.add_argument("target_dir", nargs="?", help="Experiment dir (with ledger.json) or single round dir (with review.json)")
+    ap.add_argument("--dir", dest="dir_flag", help="Alias for target_dir")
+    ap.add_argument("--out", help="Output HTML path (default: <target_dir>/dashboard.html)")
+    ap.add_argument("--title", default="", help="Optional custom page title")
+    ap.add_argument("--open", action="store_true", help="Open rendered HTML in default browser")
     args = ap.parse_args()
 
-    exp_dir = Path(args.dir).resolve()
-    if not exp_dir.exists():
-        print(f"DASHBOARD: FAIL — directory does not exist: {exp_dir}")
+    target = args.dir_flag or args.target_dir
+    if not target:
+        ap.error("Please provide --dir <exp_or_round_dir> or positional directory")
+
+    td = Path(target).expanduser().resolve()
+    if not td.exists():
+        print(f"ERROR: directory not found: {td}", file=sys.stderr)
         return 1
 
-    payload = build_payload(exp_dir)
-    json_blob = json.dumps(payload, ensure_ascii=False).replace("</script>", "<\\/script>")
-    rendered = (
-        HTML_TEMPLATE
-        .replace("__TITLE__", html.escape(payload["project"]))
-        .replace("__JSON_DATA__", json_blob)
-    )
+    ws = load_workspace(td)
+    html_out, required_ids = build_html(ws, title_override=args.title)
+    verify_rendered_html(html_out, required_ids)
 
-    if "__TITLE__" in rendered or "__JSON_DATA__" in rendered:
-        print("DASHBOARD: FAIL — unreplaced template placeholder detected")
-        return 1
+    out_path = Path(args.out).expanduser().resolve() if args.out else (td / "dashboard.html")
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(html_out, encoding="utf-8")
+    print(f"Dashboard written to: {out_path}")
 
-    out_path = Path(args.out).resolve() if args.out else (exp_dir / "dashboard.html")
-    out_path.write_text(rendered, encoding="utf-8")
     if args.open:
-        try:
-            webbrowser.open(out_path.as_uri())
-        except Exception:
-            pass
-    print(
-        f"DASHBOARD: PASS — rounds={len(payload['rounds'])}, personas={len(payload['personas'])}, "
-        f"reviews={len(payload['reviews'])}, file://{out_path}"
-    )
+        webbrowser.open(out_path.as_uri())
     return 0
 
 

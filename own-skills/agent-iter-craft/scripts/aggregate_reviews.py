@@ -51,6 +51,8 @@ def main() -> int:
         pid = str(data.get("id") or p.stem)
         personas.append({
             "id": pid,
+            "name": str(data.get("name") or pid),
+            "tag": str(data.get("tag") or ""),
             "ssr_score": round(float(data.get("ssr_score", 0.0)), 2),
             "final_state": str(data.get("final_state", "reject")).lower(),
             "skipped_segments": data.get("skipped_segments") or [],
