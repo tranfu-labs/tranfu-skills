@@ -5,13 +5,18 @@ Supports the 1-Persona = 1-Fresh-Parallel-Subagent protocol so personas never
 contaminate each other in a shared context window. Output is directly compatible
 with `check_blind_gate.py` and `render_dashboard.py`.
 
+Includes cross-round consistency guards (`--prev-review`) to prevent silent
+dropping of core personas or multi-segment evaluations across rounds.
+
 Zero external dependencies (Python 3 standard library only).
 
 Usage:
   python3 aggregate_reviews.py --inputs p1.json p2.json p3.json p4.json --out v1_review.json
+  python3 aggregate_reviews.py --inputs p1.json p2.json p3.json p4.json --prev-review v0_review.json --out v1_review.json
 """
 import argparse
 import json
+import math
 import sys
 from pathlib import Path
 
@@ -27,10 +32,58 @@ def dedup_str_list(items: list) -> list:
     return out
 
 
+def extract_personas(obj: dict) -> list[dict]:
+    """Extract persona list from a review.json (also tolerating nested candidates)."""
+    if isinstance(obj.get("personas"), list) and obj["personas"]:
+        return obj["personas"]
+    cands = obj.get("candidates")
+    if isinstance(cands, list) and cands and isinstance(cands[0], dict):
+        return cands[0].get("personas") or []
+    if isinstance(cands, dict) and cands:
+        first = next(iter(cands.values()))
+        if isinstance(first, dict):
+            return first.get("personas") or []
+    return []
+
+
+def check_consistency(prev_path: Path, current_personas: list[dict], allow_drift: bool) -> list[str]:
+    if not prev_path.exists():
+        return [f"Previous review file not found: {prev_path}"]
+    prev_data = json.loads(prev_path.read_text(encoding="utf-8"))
+    prev_personas = extract_personas(prev_data)
+    if not prev_personas:
+        return []
+
+    issues = []
+    prev_ids = {str(p.get("id") or "") for p in prev_personas if p.get("id")}
+    curr_ids = {str(p.get("id") or "") for p in current_personas if p.get("id")}
+    missing_ids = sorted(prev_ids - curr_ids)
+    if missing_ids:
+        issues.append(
+            f"Core persona drop detected (monotonic expansion violated): missing {missing_ids} from {prev_path.name}"
+        )
+
+    prev_had_segments = any(len(p.get("segments") or []) >= 2 for p in prev_personas)
+    curr_has_segments = any(len(p.get("segments") or []) >= 2 for p in current_personas)
+    if prev_had_segments and not curr_has_segments:
+        issues.append(
+            f"Segment schema drift detected: {prev_path.name} had multi-segment reviews (e.g. S1..Sn), "
+            f"but current round dropped all segments to empty/single."
+        )
+
+    if issues and allow_drift:
+        for msg in issues:
+            print(f"[WARN] (allowed via --allow-schema-drift) {msg}", file=sys.stderr)
+        return []
+    return issues
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Aggregate independent per-persona blind review JSONs")
     ap.add_argument("--inputs", nargs="+", required=True, help="List of per-persona review JSON files")
     ap.add_argument("--out", required=True, help="Output aggregated review.json path")
+    ap.add_argument("--prev-review", help="Optional previous round review.json to lock core personas & segment schema")
+    ap.add_argument("--allow-schema-drift", action="store_true", help="Warn instead of failing on cross-round schema drift")
     ap.add_argument("--min-ssr", type=float, default=3.30, help="Auto-verdict SSR threshold (default: 3.30)")
     ap.add_argument("--min-retention", type=float, default=75.0, help="Auto-verdict accept/retention %% (default: 75.0)")
     args = ap.parse_args()
@@ -49,11 +102,16 @@ def main() -> int:
         p = Path(inp)
         data = json.loads(p.read_text(encoding="utf-8"))
         pid = str(data.get("id") or p.stem)
+        raw_score = float(data.get("ssr_score", 0.0))
+        if not math.isfinite(raw_score) or raw_score < 1.0 or raw_score > 5.0:
+            print(f"ERROR: Invalid ssr_score={raw_score} in {p} (must be finite float in [1.0, 5.0])", file=sys.stderr)
+            return 2
+
         personas.append({
             "id": pid,
             "name": str(data.get("name") or pid),
             "tag": str(data.get("tag") or ""),
-            "ssr_score": round(float(data.get("ssr_score", 0.0)), 2),
+            "ssr_score": round(raw_score, 2),
             "final_state": str(data.get("final_state", "reject")).lower(),
             "skipped_segments": data.get("skipped_segments") or [],
             "segments": data.get("segments") or [],
@@ -85,9 +143,21 @@ def main() -> int:
             if reason:
                 ab_reasons.append(f"{pid}({vk}): {reason}")
 
+    if not personas:
+        print("ERROR: No personas loaded from --inputs", file=sys.stderr)
+        return 2
+
+    if args.prev_review:
+        drift_issues = check_consistency(Path(args.prev_review), personas, args.allow_schema_drift)
+        if drift_issues:
+            for msg in drift_issues:
+                print(f"SCHEMA_DRIFT_ERROR: {msg}", file=sys.stderr)
+            return 2
+
     hard_fails = dedup_str_list(hard_fails)
     hallucinations = dedup_str_list(hallucinations)
     continuity_slips = dedup_str_list(continuity_slips)
+    defect_cnt = len(hard_fails) + len(hallucinations) + len(continuity_slips)
 
     scores = [p["ssr_score"] for p in personas]
     mean_ssr = round(sum(scores) / len(scores), 2) if scores else 0.0
@@ -96,9 +166,7 @@ def main() -> int:
 
     passed = (
         not framing_issues
-        and not hard_fails
-        and not hallucinations
-        and not continuity_slips
+        and defect_cnt == 0
         and mean_ssr >= args.min_ssr
         and ret_pct >= args.min_retention
     )
@@ -132,7 +200,7 @@ def main() -> int:
     out_path.write_text(json.dumps(out_obj, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(
         f"AGGREGATE: OK — personas={len(personas)}, SSR={mean_ssr}, "
-        f"accept={ret_pct}%, verdict={out_obj['verdict']} -> {out_path}"
+        f"accept={ret_pct}%, defects={defect_cnt}, verdict={out_obj['verdict']} -> {out_path}"
     )
     return 0
 
