@@ -18,8 +18,18 @@
     },
     "iteration_mode": {
       "type": "string",
-      "enum": ["prompt", "artifact", "hybrid"],
-      "description": "prompt (default: iterate production prompt & regenerate), artifact (direct edits), or hybrid."
+      "enum": ["recipe", "prompt", "artifact", "hybrid"],
+      "description": "recipe/prompt (default: iterate reusable prompt, strategy code, or rules & rerun outputs), or artifact (direct incremental edits on a one-off deliverable)."
+    },
+    "max_rounds": {
+      "type": "integer",
+      "minimum": 1,
+      "default": 50,
+      "description": "Agreed safety cap on total iteration rounds (default: 50)."
+    },
+    "stop_criteria": {
+      "type": "string",
+      "description": "Explicit stop criteria confirmed upfront with the user (target threshold, OOS stability batches, deep reflection trigger)."
     },
     "best_checkpoint": {
       "type": "string",
@@ -29,6 +39,11 @@
       "type": "integer",
       "minimum": 0,
       "description": "Consecutive rounds without a verified 'keep' improvement."
+    },
+    "deep_reflections_done": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Number of forced deep reflections triggered after plateau rounds."
     },
     "rounds": {
       "type": "array",
@@ -58,15 +73,38 @@
           "single_change": { "type": "string", "description": "The single primary variable changed in this round." },
           "expansion_added": {
             "type": ["string", "null"],
-            "description": "New unseen sample(s) and/or new reviewer persona(s) added this round to test stability (not randomness)."
+            "description": "New unbiased unseen sample batch(es) and/or new reviewer persona(s) added this round to test stability."
+          },
+          "metric_evolution": {
+            "type": ["string", "null"],
+            "description": "Optional note when evaluation metrics or benchmark/ground-truth rules were tightened or repaired (with dual-metric transparency)."
+          },
+          "is_deep_reflection": {
+            "type": "boolean",
+            "default": false,
+            "description": "True if this round resulted from a plateau-triggered deep reflection (data/metric/assumption/architecture rethink)."
           },
           "dashboard_relpath": {
             "type": ["string", "null"],
-            "description": "Relative path to this round's dashboard.html (e.g. 'rounds/v1/dashboard.html')."
+            "description": "Relative path to this round's directory or review data (e.g. 'rounds/v1')."
+          },
+          "artifact_relpath": {
+            "type": ["string", "null"],
+            "description": "Optional relative path to this round's concrete artifact file for direct inspection."
+          },
+          "samples_relpath": {
+            "type": ["string", "null"],
+            "description": "Optional relative path to this round's sample-level evaluation report/HTML."
           },
           "verdict": {
             "type": "string",
-            "enum": ["keep", "adjust", "discard", "ablate", "inconclusive"]
+            "enum": ["keep", "adjust", "discard", "ablate", "inconclusive"],
+            "description": "Relative checkpoint decision vs best_checkpoint (keep = better than previous best, NOT necessarily PASS)."
+          },
+          "gate_verdict": {
+            "type": ["string", "null"],
+            "enum": ["PASS", "FAIL", "REVIEW", null],
+            "description": "Absolute admission verdict from blind review + hard gates (explicitly separated from relative keep/discard)."
           },
           "rolled_back_to": {
             "type": ["string", "null"],
@@ -76,6 +114,7 @@
             "type": "object",
             "properties": {
               "hard_gate_pass": { "type": "boolean" },
+              "hard_defect_count": { "type": "integer", "minimum": 0 },
               "ssr_core": { "type": "number", "description": "Mean SSR on the fixed core persona panel." },
               "ssr_all": { "type": "number", "description": "Mean SSR across all personas (core + expansion)." },
               "accept_pct": { "type": "number", "description": "Percentage of personas ending in accept state (0-100)." },

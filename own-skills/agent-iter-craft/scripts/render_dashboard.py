@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
 """Unified, Self-Contained, DOM-Verified HTML Dashboard Renderer for agent-iter-craft.
 
-Organically merges the multi-round Evolution Overview (V0 -> Vn curve + honest ledger)
-and interactive per-round Drill-Down (retention curve, persona heatmap, SSR cards,
-1v1 Blind Arena, P0/P1/P2 takeaways) into ONE single `dashboard.html`.
+Organically merges:
+  - Multi-round Evolution Overview (V0 -> Vn curve + honest ledger separating relative `keep/discard` from absolute `PASS/FAIL`)
+  - Cross-Version Side-by-Side Comparison Matrix (1 column per version, 1 row per dimension)
+  - Interactive per-round Drill-Down (retention curve, persona heatmap, SSR cards, 1v1 Blind Arena, P0/P1/P2, artifact/samples links)
 
 Works seamlessly in two modes:
   1. Experiment directory mode (`--dir <exp-dir>` containing `ledger.json` and `rounds/<r>/`):
-     Shows Multi-Round Evolution Overview + interactive Round Switcher (click tabs or ledger rows).
+     Shows Multi-Round Evolution Overview + Version Comparison Matrix + interactive Round Switcher.
   2. Single-round directory mode (`--dir <round-dir>` containing `review.json` or `panel_eval.json`):
      Shows the clean single-round drill-down without empty evolution chrome.
 
-Built-in Node.js DOM verification guarantees 0 JS errors and non-empty panels.
+Built-in Node.js DOM verification guarantees 0 JS errors, 0 `undefined`/`NaN` leaks, and non-empty panels.
 Zero external Python dependencies (Python 3 standard library only).
 """
 import argparse
@@ -136,7 +137,7 @@ def normalize_candidate(cid: str, raw: dict, default_label: str = "", default_gr
         "id": cid,
         "label": str(raw.get("label") or default_label or cid),
         "group": str(raw.get("group") or default_group),
-        "verdict": str(raw.get("verdict") or ("PASS" if float(ssr_mean) >= 3.3 else "REVIEW")),
+        "verdict": str(raw.get("verdict") or ("PASS" if float(ssr_mean) >= 3.3 else "FAIL")).upper(),
         "framing_check": str(raw.get("framing_check") or "aligned"),
         "hard_constraint_failures": list(raw.get("hard_constraint_failures") or []),
         "hallucinations": list(raw.get("hallucinations") or []),
@@ -150,7 +151,43 @@ def normalize_candidate(cid: str, raw: dict, default_label: str = "", default_gr
     }
 
 
-def load_round_detail(round_dir: Path, fallback_name: str = "") -> dict:
+def _extract_candidates_from_review(rname: str, review_obj: dict, meta: dict) -> list[dict]:
+    """Tolerate both flat review.json (top-level `personas`) and nested `candidates` wrappers."""
+    out: list[dict] = []
+    if review_obj.get("personas"):
+        out.append(normalize_candidate(rname, review_obj, default_label=meta.get("label") or rname, default_group="exp"))
+        return out
+
+    nested = review_obj.get("candidates")
+    if isinstance(nested, list) and nested:
+        for idx, item in enumerate(nested, 1):
+            if isinstance(item, dict):
+                cid = str(item.get("id") or f"{rname}_c{idx}")
+                out.append(normalize_candidate(cid, item, default_label=item.get("label") or cid, default_group=item.get("group") or "exp"))
+    elif isinstance(nested, dict) and nested:
+        for cid, item in nested.items():
+            if isinstance(item, dict):
+                out.append(normalize_candidate(str(cid), item, default_label=item.get("label") or str(cid), default_group=item.get("group") or "exp"))
+    else:
+        out.append(normalize_candidate(rname, review_obj, default_label=meta.get("label") or rname, default_group="exp"))
+    return out
+
+
+def _detect_local_link(base_dir: Path, round_dir: Path | None, explicit_rel: str, fallbacks: tuple[str, ...]) -> str:
+    if explicit_rel:
+        return explicit_rel
+    if round_dir:
+        for name in fallbacks:
+            cand = round_dir / name
+            if cand.exists():
+                try:
+                    return str(cand.relative_to(base_dir))
+                except ValueError:
+                    return cand.name
+    return ""
+
+
+def load_round_detail(round_dir: Path, fallback_name: str = "", base_dir: Path | None = None) -> dict:
     meta = load_json(round_dir / "meta.json", {}) or {}
     rname = str(meta.get("round") or fallback_name or round_dir.name)
     meta["round"] = rname
@@ -164,14 +201,12 @@ def load_round_detail(round_dir: Path, fallback_name: str = "") -> dict:
             if isinstance(raw, dict):
                 candidates.append(normalize_candidate(cid, raw))
     elif isinstance(review_single, dict) and review_single:
-        candidates.append(
-            normalize_candidate(rname, review_single, default_label=meta.get("label") or rname, default_group="exp")
-        )
+        candidates.extend(_extract_candidates_from_review(rname, review_single, meta))
     else:
         for f in sorted(round_dir.glob("*review*.json")):
             raw = load_json(f, None)
-            if isinstance(raw, dict) and raw.get("personas"):
-                candidates.append(normalize_candidate(f.stem, raw, default_label=f.stem))
+            if isinstance(raw, dict) and (raw.get("personas") or raw.get("candidates")):
+                candidates.extend(_extract_candidates_from_review(f.stem, raw, meta))
 
     order = {"exp": 0, "real": 1, "benchmark": 1, "ours": 2, "baseline": 2}
     candidates.sort(key=lambda c: (order.get(c["group"], 5), c["id"]))
@@ -242,7 +277,19 @@ def load_round_detail(round_dir: Path, fallback_name: str = "") -> dict:
         takeaways.setdefault("P2", [])
         takeaways.setdefault("titles", takeaways.get("_custom_titles") or ["P0 · 必改硬伤", "P1 · 核心优化项", "P2 · 探索与标杆笔记"])
 
-    return {"round": rname, "meta": meta, "candidates": candidates, "arena": arena, "takeaways": takeaways}
+    root = base_dir or round_dir
+    artifact_rel = _detect_local_link(root, round_dir, str(meta.get("artifact_relpath") or ""), ("artifact.html", "artifact.md", "report.md", "output.md"))
+    samples_rel = _detect_local_link(root, round_dir, str(meta.get("samples_relpath") or ""), ("samples.html",))
+
+    return {
+        "round": rname,
+        "meta": meta,
+        "candidates": candidates,
+        "arena": arena,
+        "takeaways": takeaways,
+        "artifact_relpath": artifact_rel,
+        "samples_relpath": samples_rel,
+    }
 
 
 def find_round_dir(base_dir: Path, rname: str, rel_hint: str = "") -> Path | None:
@@ -268,6 +315,7 @@ def load_workspace(target_dir: Path) -> dict:
     ledger = load_json(target_dir / "ledger.json", None)
     rounds_summary = []
     round_details = {}
+    root_samples = "samples.html" if (target_dir / "samples.html").exists() else ""
 
     if isinstance(ledger, dict) and isinstance(ledger.get("rounds"), list):
         for idx, r in enumerate(ledger["rounds"]):
@@ -278,15 +326,37 @@ def load_workspace(target_dir: Path) -> dict:
             acc = m.get("accept_pct") if m.get("accept_pct") is not None else m.get("retention_end_pct")
 
             rdir = find_round_dir(target_dir, rname, str(r.get("dashboard_relpath") or ""))
-            detail = load_round_detail(rdir, fallback_name=rname) if rdir else None
+            detail = load_round_detail(rdir, fallback_name=rname, base_dir=target_dir) if rdir else None
+
+            gate_verdict = str(r.get("gate_verdict") or "").upper()
+            hard_defects = m.get("hard_defect_count")
+            persona_scores = {}
+
             if detail and detail["candidates"]:
                 round_details[rname] = detail
+                c0 = detail["candidates"][0]
                 if ssr_core is None:
-                    ssr_core = detail["candidates"][0]["ssr_mean"]
+                    ssr_core = c0["ssr_mean"]
                 if ssr_all is None:
-                    ssr_all = detail["candidates"][0]["ssr_mean"]
+                    ssr_all = c0["ssr_mean"]
                 if acc is None:
-                    acc = detail["candidates"][0]["accept_pct"]
+                    acc = c0["accept_pct"]
+                if not gate_verdict:
+                    gate_verdict = str(c0.get("verdict") or "").upper()
+                if hard_defects is None:
+                    hard_defects = (
+                        len(c0.get("hard_constraint_failures") or [])
+                        + len(c0.get("hallucinations") or [])
+                        + len(c0.get("continuity_slips") or [])
+                    )
+                for p in c0.get("personas") or []:
+                    persona_scores[p["name"]] = p["ssr_score"]
+
+            if not gate_verdict:
+                gate_verdict = "PASS" if (m.get("hard_gate_pass") is not False and float(ssr_core or 0.0) >= 3.3 and int(hard_defects or 0) == 0) else "FAIL"
+
+            art_rel = str(r.get("artifact_relpath") or (detail["artifact_relpath"] if detail else "") or "")
+            smp_rel = str(r.get("samples_relpath") or (detail["samples_relpath"] if detail else "") or root_samples)
 
             rounds_summary.append({
                 "round": rname,
@@ -296,16 +366,23 @@ def load_workspace(target_dir: Path) -> dict:
                 "extracted_technique": str(r.get("extracted_technique") or ""),
                 "single_change": str(r.get("single_change") or ""),
                 "expansion_added": str(r.get("expansion_added") or ""),
+                "metric_evolution": str(r.get("metric_evolution") or ""),
+                "is_deep_reflection": bool(r.get("is_deep_reflection") or False),
                 "verdict": str(r.get("verdict") or "keep").lower(),
+                "gate_verdict": gate_verdict,
+                "hard_defect_count": int(hard_defects or 0),
                 "rolled_back_to": str(r.get("rolled_back_to") or ""),
                 "reflection": str(r.get("reflection") or ""),
                 "ssr_core": round(float(ssr_core or 0.0), 2),
                 "ssr_all": round(float(ssr_all or 0.0), 2),
                 "accept_pct": round(float(acc or 0.0), 1),
-                "persona_count": m.get("persona_count"),
+                "persona_count": m.get("persona_count") or len(persona_scores) or None,
                 "sample_count": m.get("sample_count"),
                 "blind_vs_best": str(m.get("blind_vs_best") or ""),
                 "blind_vs_benchmark": str(m.get("blind_vs_benchmark") or m.get("blind_vs_human_benchmark") or ""),
+                "artifact_relpath": art_rel,
+                "samples_relpath": smp_rel,
+                "persona_scores": persona_scores,
                 "has_detail": rname in round_details,
             })
 
@@ -315,13 +392,16 @@ def load_workspace(target_dir: Path) -> dict:
             "primary_target": str(ledger.get("primary_target") or "核心产物质量"),
             "out_of_scope": str(ledger.get("out_of_scope") or "无特殊排除项"),
             "iteration_mode": str(ledger.get("iteration_mode") or "prompt"),
+            "max_rounds": int(ledger.get("max_rounds") or 50),
+            "stop_criteria": str(ledger.get("stop_criteria") or ""),
             "best_checkpoint": str(ledger.get("best_checkpoint") or (rounds_summary[-1]["round"] if rounds_summary else "V0")),
+            "root_samples": root_samples,
             "rounds": rounds_summary,
             "details": round_details,
         }
 
     # Single-round directory mode
-    detail = load_round_detail(target_dir)
+    detail = load_round_detail(target_dir, base_dir=target_dir)
     rname = detail["round"]
     meta = detail["meta"]
     round_details[rname] = detail
@@ -331,13 +411,16 @@ def load_workspace(target_dir: Path) -> dict:
         "primary_target": str(meta.get("primary_target") or "核心产物质量（未显式指定）"),
         "out_of_scope": str(meta.get("out_of_scope") or "无特殊排除项"),
         "iteration_mode": str(meta.get("iteration_mode") or "prompt"),
+        "max_rounds": int(meta.get("max_rounds") or 50),
+        "stop_criteria": str(meta.get("stop_criteria") or ""),
         "best_checkpoint": rname,
+        "root_samples": root_samples,
         "rounds": [],
         "details": round_details,
     }
 
 
-def verify_rendered_html(html_text: str, required_ids: list[str]) -> None:
+def verify_rendered_html(html_text: str, required_ids: list[str], expect_personas: bool) -> None:
     if not shutil.which("node"):
         print("[WARN] node not found in PATH; skipping DOM self-check.", file=sys.stderr)
         return
@@ -347,6 +430,7 @@ def verify_rendered_html(html_text: str, required_ids: list[str]) -> None:
         raise RuntimeError("No <script> block found in dashboard HTML")
     js_code = html_text[start + len("<script>"):end]
     req_json = json.dumps(required_ids)
+    exp_p = "true" if expect_personas else "false"
 
     harness = f"""
 const elements = {{}};
@@ -374,6 +458,26 @@ if (empty.length) {{
   console.error('EMPTY_SECTIONS:', empty.join(','));
   process.exit(2);
 }}
+const badLeaks = [];
+for (const [id, el] of Object.entries(elements)) {{
+  const text = (el.innerHTML || '').replace(/<[^>]+>/g, ' ');
+  if (/\\bundefined\\b|\\bNaN\\b/.test(text)) {{
+    badLeaks.push(id);
+  }}
+}}
+if (badLeaks.length) {{
+  console.error('UNDEFINED_OR_NAN_LEAK:', badLeaks.join(','));
+  process.exit(3);
+}}
+if ({exp_p}) {{
+  for (const pid of ['hm-container', 'ssr-cards']) {{
+    const h = (elements[pid] && elements[pid].innerHTML) || '';
+    if (h.includes('暂无热力图数据') || h.includes('暂无角色卡片')) {{
+      console.error('PLACEHOLDER_PERSONA_RENDER:', pid);
+      process.exit(4);
+    }}
+  }}
+}}
 console.log('DOM_VERIFY_OK:', required.map(id => id + '=' + elements[id].innerHTML.length).join(' '));
 """
     with tempfile.NamedTemporaryFile("w", suffix=".mjs", delete=False, encoding="utf-8") as tf:
@@ -388,35 +492,44 @@ console.log('DOM_VERIFY_OK:', required.map(id => id + '=' + elements[id].innerHT
         tmp_path.unlink(missing_ok=True)
 
 
-def build_html(ws: dict, title_override: str = "") -> tuple[str, list[str]]:
+def build_html(ws: dict, title_override: str = "") -> tuple[str, list[str], bool]:
     project = title_override or ws["project"]
     mode_label = {
-        "prompt": "迭代制作提示词（默认）",
-        "artifact": "直接迭代产物",
-        "hybrid": "提示词 + 产物混合",
+        "recipe": "迭代可复用配方（默认）",
+        "prompt": "迭代可复用配方（提示词）",
+        "artifact": "直接增量迭代一次性成品",
+        "hybrid": "配方 + 成品混合",
     }.get(ws["iteration_mode"], ws["iteration_mode"])
 
-    # Determine initial detail round (prefer best_checkpoint if it has detail, else latest detail)
     detail_keys = list(ws["details"].keys())
     initial_round = ws["best_checkpoint"] if ws["best_checkpoint"] in ws["details"] else (detail_keys[-1] if detail_keys else "")
 
-    # Top KPIs from best/latest round
-    kpi_ssr, kpi_acc, kpi_hf, kpi_personas = 0.0, 0.0, 0, 0
+    kpi_ssr, kpi_acc, kpi_hf, kpi_personas, kpi_gate = 0.0, 0.0, 0, 0, "REVIEW"
     if initial_round and ws["details"][initial_round]["candidates"]:
         c0 = ws["details"][initial_round]["candidates"][0]
         kpi_ssr = c0["ssr_mean"]
         kpi_acc = c0["accept_pct"]
         kpi_personas = len(c0["personas"])
         kpi_hf = len(c0["hard_constraint_failures"]) + len(c0["hallucinations"]) + len(c0["continuity_slips"])
+        kpi_gate = c0["verdict"]
     elif ws["rounds"]:
         r_last = ws["rounds"][-1]
         kpi_ssr = r_last["ssr_core"]
         kpi_acc = r_last["accept_pct"]
         kpi_personas = int(r_last.get("persona_count") or 0)
+        kpi_hf = int(r_last.get("hard_defect_count") or 0)
+        kpi_gate = r_last.get("gate_verdict") or "REVIEW"
+
+    expect_personas = bool(
+        initial_round
+        and ws["details"].get(initial_round, {}).get("candidates")
+        and any(c.get("personas") for c in ws["details"][initial_round]["candidates"])
+    )
 
     ssr_cls = "green" if kpi_ssr >= 3.8 else ("yellow" if kpi_ssr >= 3.2 else "red")
     acc_cls = "green" if kpi_acc >= 75 else ("yellow" if kpi_acc >= 50 else "red")
     hf_cls = "green" if kpi_hf == 0 else "red"
+    gate_cls = "green" if (kpi_gate == "PASS" and kpi_hf == 0) else "red"
 
     ws["initial_round"] = initial_round
     payload_json = json.dumps(ws, ensure_ascii=False).replace("</", "<\\/")
@@ -425,19 +538,35 @@ def build_html(ws: dict, title_override: str = "") -> tuple[str, list[str]]:
     evo_html = ""
     if ws["has_evolution"]:
         required_ids.extend(["evo-svg", "ledger-tbl"])
-        evo_html = """
+        compare_html = ""
+        if len(ws["rounds"]) >= 2:
+            required_ids.append("compare-tbl")
+            compare_html = """
+  <div class="section">
+    <div class="section-head">
+      <div>
+        <h2>⚖️ 跨版本横向对比（一列一版本 · 一行一维度）</h2>
+        <div class="section-desc">默认并排对比首轮、当前最佳检查点与最新轮；点击下方标签可自由勾选/取消任意轮次</div>
+      </div>
+    </div>
+    <div class="tabs" id="compare-tabs"></div>
+    <div style="overflow-x:auto"><table id="compare-tbl"></table></div>
+  </div>"""
+
+        evo_html = f"""
   <div class="section" style="border-color:rgba(192,132,252,0.35)">
     <div class="section-head">
       <div>
         <h2>📈 多轮演进总览（V0 → Vn 曲线与诚实账本）</h2>
-        <div class="section-desc">固定核心盘 SSR · 全量扩容 SSR · 认可/留存率 %；点击账本中带详细数据的轮次可直接联动下方详情</div>
+        <div class="section-desc">分离展示「相对裁决 keep/discard」与「绝对准入 PASS/FAIL」；点击带详细数据的行可联动下方盲审面板</div>
       </div>
     </div>
     <div class="chart-box" style="margin-bottom:16px">
       <svg id="evo-svg" viewBox="0 0 960 260" style="width:100%;max-height:270px;display:block"></svg>
     </div>
     <div style="overflow-x:auto"><table id="ledger-tbl"></table></div>
-  </div>"""
+  </div>
+  {compare_html}"""
 
     detail_html = ""
     if detail_keys:
@@ -448,7 +577,8 @@ def build_html(ws: dict, title_override: str = "") -> tuple[str, list[str]]:
   <div class="round-bar">
     <span style="font-size:13px;color:var(--muted);font-weight:600">🔍 查看单轮盲审详情：</span>
     <div class="tabs" id="round-tabs" style="margin-bottom:0"></div>
-  </div>""" if len(detail_keys) > 1 or ws["has_evolution"] else ""
+    <div id="round-links" style="margin-left:auto;display:flex;gap:8px;flex-wrap:wrap"></div>
+  </div>""" if len(detail_keys) > 1 or ws["has_evolution"] else '<div id="round-links" style="margin-bottom:14px;display:flex;gap:8px;flex-wrap:wrap"></div>'
 
         detail_html = f"""
   {round_switcher}
@@ -510,6 +640,9 @@ def build_html(ws: dict, title_override: str = "") -> tuple[str, list[str]]:
     <div id="tier-grid" class="tier-grid"></div>
   </div>"""
 
+    stop_row = f'<div><span>🛑 停止条件：</span><strong>{esc(ws["stop_criteria"])}</strong></div>' if ws.get("stop_criteria") else ""
+    root_smp_pill = f'<a class="link-pill" href="{esc(ws["root_samples"])}" target="_blank">🧪 打开样本明细</a>' if ws.get("root_samples") else ""
+
     html_out = f"""<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -528,7 +661,7 @@ def build_html(ws: dict, title_override: str = "") -> tuple[str, list[str]]:
     font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Noto Sans SC","Segoe UI",sans-serif;
     line-height:1.55;
   }}
-  .wrap {{ max-width:1320px; margin:0 auto; padding:28px 24px 80px; }}
+  .wrap {{ max-width:1340px; margin:0 auto; padding:28px 24px 80px; }}
   header {{
     display:flex; flex-wrap:wrap; justify-content:space-between; align-items:flex-end;
     gap:16px; border-bottom:1px solid var(--border); padding-bottom:18px; margin-bottom:20px;
@@ -542,9 +675,15 @@ def build_html(ws: dict, title_override: str = "") -> tuple[str, list[str]]:
   .subtitle {{ color:var(--muted); font-size:13.5px; margin-top:5px; }}
   .scope-bar {{
     background:var(--panel); border:1px solid var(--border); border-radius:10px;
-    padding:12px 16px; margin-bottom:20px; display:flex; flex-wrap:wrap; gap:18px; font-size:13px;
+    padding:12px 16px; margin-bottom:20px; display:flex; flex-wrap:wrap; gap:18px; font-size:13px; align-items:center;
   }}
   .scope-bar span {{ color:var(--muted); }}
+  .link-pill {{
+    display:inline-block; padding:4px 10px; border-radius:8px; font-size:12px; font-weight:600;
+    color:var(--accent); background:rgba(96,165,250,0.12); border:1px solid rgba(96,165,250,0.35);
+    text-decoration:none;
+  }}
+  .link-pill:hover {{ background:rgba(96,165,250,0.22); }}
   .kpi-grid {{
     display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr));
     gap:14px; margin-bottom:22px;
@@ -577,12 +716,13 @@ def build_html(ws: dict, title_override: str = "") -> tuple[str, list[str]]:
   tr.clickable:hover td {{ background:rgba(96,165,250,0.06); }}
   tr.active-row td {{ background:rgba(96,165,250,0.11); }}
 
-  .tag {{ display:inline-block; padding:2px 8px; border-radius:999px; font-size:11px; font-weight:700; }}
+  .tag {{ display:inline-block; padding:2px 8px; border-radius:999px; font-size:11px; font-weight:700; white-space:nowrap; }}
   .tag-exp {{ background:rgba(96,165,250,0.15); color:var(--accent); border:1px solid rgba(96,165,250,0.35); }}
   .tag-real, .tag-benchmark, .tag-keep {{ background:rgba(52,211,153,0.15); color:var(--green); border:1px solid rgba(52,211,153,0.35); }}
   .tag-ours, .tag-baseline, .tag-discard {{ background:rgba(248,113,113,0.15); color:var(--red); border:1px solid rgba(248,113,113,0.35); }}
-  .tag-adjust, .tag-ablate {{ background:rgba(251,191,36,0.15); color:var(--yellow); border:1px solid rgba(251,191,36,0.35); }}
+  .tag-adjust, .tag-ablate, .tag-warn {{ background:rgba(251,191,36,0.15); color:var(--yellow); border:1px solid rgba(251,191,36,0.38); }}
   .tag-best {{ background:rgba(192,132,252,0.18); color:var(--purple); border:1px solid rgba(192,132,252,0.4); margin-left:4px; }}
+  .tag-reflect {{ background:rgba(96,165,250,0.16); color:var(--accent); border:1px solid rgba(96,165,250,0.4); margin-top:4px; }}
 
   .tabs {{ display:flex; flex-wrap:wrap; gap:8px; margin-bottom:14px; }}
   .tab {{
@@ -640,17 +780,19 @@ def build_html(ws: dict, title_override: str = "") -> tuple[str, list[str]]:
     <div>
       <div class="badge">AGENT ITER CRAFT · UNIFIED DASHBOARD</div>
       <h1>{esc(project)}</h1>
-      <div class="subtitle">痛点驱动学标杆 · 固定核心盘扩样本扩角色验稳定 · 独立并发盲审 · Node DOM 渲染自检通过</div>
+      <div class="subtitle">明确停机目标 · 痛点驱动学标杆与深度反思 · 无偏分批扩样 · 独立并发盲审 · DOM 自检防空壳</div>
     </div>
     <div style="text-align:right;font-size:13px;color:var(--muted)">
-      <div>当前最佳检查点：<strong style="color:var(--purple);font-size:16px">{esc(ws["best_checkpoint"])}</strong></div>
-      <div>迭代模式：<strong style="color:var(--text)">{esc(mode_label)}</strong></div>
+      <div>当前最佳检查点：<strong style="color:var(--purple);font-size:16px">{esc(ws["best_checkpoint"])}</strong> <span class="{gate_cls}" style="font-weight:700">({esc(kpi_gate)})</span></div>
+      <div>迭代模式：<strong style="color:var(--text)">{esc(mode_label)}</strong> · 上限 {ws["max_rounds"]} 轮</div>
     </div>
   </header>
 
   <div class="scope-bar">
     <div><span>🎯 核心评审物：</span><strong>{esc(ws["primary_target"])}</strong></div>
     <div><span>🚫 非重点/仅载体：</span><strong>{esc(ws["out_of_scope"])}</strong></div>
+    {stop_row}
+    {root_smp_pill}
   </div>
 
   <div class="kpi-grid">
@@ -667,11 +809,11 @@ def build_html(ws: dict, title_override: str = "") -> tuple[str, list[str]]:
     <div class="kpi">
       <div class="kpi-label">熔断红线（硬伤 / 编造 / 矛盾）</div>
       <div class="kpi-val {hf_cls}">{kpi_hf} 项</div>
-      <div class="kpi-sub">{"零触发 · 通过硬门禁" if kpi_hf == 0 else "存在熔断项 · 需先修复"}</div>
+      <div class="kpi-sub">{"零触发 · 满足准入门禁" if kpi_hf == 0 else "存在未解决硬伤 · 严禁宣布达标停机"}</div>
     </div>
     <div class="kpi">
       <div class="kpi-label">实验规模</div>
-      <div class="kpi-val blue">{len(ws["rounds"]) or 1} 轮 · {kpi_personas} 角</div>
+      <div class="kpi-val blue">{len(ws["rounds"]) or 1} / {ws["max_rounds"]} 轮 · {kpi_personas} 角</div>
       <div class="kpi-sub">含详细盲审面板：{len(detail_keys)} 轮</div>
     </div>
   </div>
@@ -683,8 +825,24 @@ def build_html(ws: dict, title_override: str = "") -> tuple[str, list[str]]:
 const WS = {payload_json};
 const PALETTE = ['#60a5fa', '#34d399', '#f87171', '#c084fc', '#fbbf24', '#38bdf8'];
 let ACTIVE_ROUND = WS.initial_round || '';
+let COMPARE_SELECTED = [];
 function esc(s) {{ return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }}
 function fmtNum(v, d = 2) {{ const n = Number(v); return Number.isFinite(n) ? n.toFixed(d) : '0.00'; }}
+
+function renderVerdictBadge(r) {{
+  const dec = String(r.verdict || 'keep').toLowerCase();
+  const gate = String(r.gate_verdict || 'FAIL').toUpperCase();
+  const hf = Number(r.hard_defect_count || 0);
+  if (dec === 'keep') {{
+    if (gate === 'PASS' && hf === 0) {{
+      return `<span class="tag tag-keep">KEEP · PASS</span>`;
+    }}
+    const reason = hf > 0 ? `仍 ${{gate}} · ${{hf}}硬伤` : `仍 ${{gate}}`;
+    return `<span class="tag tag-warn">KEEP (${{esc(reason)}})</span>`;
+  }}
+  const cls = dec === 'discard' ? 'tag-discard' : 'tag-adjust';
+  return `<span class="tag ${{cls}}">${{esc(dec.toUpperCase())}} · ${{esc(gate)}}</span>`;
+}}
 
 // --- A. Multi-Round Evolution Overview ---
 function renderEvolution() {{
@@ -727,28 +885,37 @@ function renderEvolution() {{
   svg.innerHTML = out;
 
   const tbl = document.getElementById('ledger-tbl');
-  let h = '<thead><tr><th>轮次</th><th>单变量改动 &amp; 假设</th><th>学习案例 &amp; 技法</th><th>稳定性扩容</th><th>核心指标</th><th>裁决</th><th>诚实反思</th></tr></thead><tbody>';
+  let h = '<thead><tr><th>轮次</th><th>单变量改动 &amp; 假设</th><th>学习案例 &amp; 标尺演进</th><th>稳定性扩容</th><th>核心指标</th><th>相对裁决 / 准入</th><th>诚实反思</th></tr></thead><tbody>';
   for (const r of rounds) {{
     const bestBadge = r.round === WS.best_checkpoint ? '<span class="tag tag-best">BEST</span>' : '';
-    const vCls = r.verdict === 'keep' ? 'tag-keep' : (r.verdict === 'discard' ? 'tag-discard' : 'tag-adjust');
-    const learn = [r.learning_case ? `案例：${{r.learning_case}}` : '', r.extracted_technique ? `技法：${{r.extracted_technique}}` : ''].filter(Boolean).join(' / ') || '—';
+    const refBadge = r.is_deep_reflection ? '<div><span class="tag tag-reflect">🧠 深度反思</span></div>' : '';
+    const learnParts = [];
+    if (r.learning_case) learnParts.push(`案例：${{r.learning_case}}`);
+    if (r.extracted_technique) learnParts.push(`技法：${{r.extracted_technique}}`);
+    if (r.metric_evolution) learnParts.push(`📏 标尺：${{r.metric_evolution}}`);
+    const learn = learnParts.join(' / ') || '—';
     const expInfo = r.expansion_added || ((r.persona_count || r.sample_count) ? `${{r.persona_count || '-'}}角 · ${{r.sample_count || '-'}}样` : '核心基线');
     const metrics = [
-      `核心SSR: <strong>${{r.ssr_core.toFixed(2)}}</strong>`,
-      r.ssr_all !== r.ssr_core ? `全量SSR: <strong>${{r.ssr_all.toFixed(2)}}</strong>` : '',
-      `认可: <strong>${{r.accept_pct.toFixed(1)}}%</strong>`,
+      `核心SSR: <strong>${{fmtNum(r.ssr_core, 2)}}</strong>`,
+      r.ssr_all !== r.ssr_core ? `全量SSR: <strong>${{fmtNum(r.ssr_all, 2)}}</strong>` : '',
+      `认可: <strong>${{fmtNum(r.accept_pct, 1)}}%</strong>`,
+      `硬伤: <strong class="${{r.hard_defect_count === 0 ? 'green' : 'red'}}">${{r.hard_defect_count}}</strong>`,
       r.blind_vs_best ? `vs最佳: ${{esc(r.blind_vs_best)}}` : '',
       r.blind_vs_benchmark ? `vs标杆: ${{esc(r.blind_vs_benchmark)}}` : '',
     ].filter(Boolean).join('<br>');
     const rb = r.rolled_back_to ? `<div style="font-size:11px;color:var(--red);margin-top:3px">回滚→${{esc(r.rolled_back_to)}}</div>` : '';
+    const links = [
+      r.artifact_relpath ? `<a class="link-pill" style="padding:2px 6px;font-size:11px;margin-top:4px" href="${{esc(r.artifact_relpath)}}" target="_blank" onclick="event.stopPropagation()">产物</a>` : '',
+      r.samples_relpath ? `<a class="link-pill" style="padding:2px 6px;font-size:11px;margin-top:4px" href="${{esc(r.samples_relpath)}}" target="_blank" onclick="event.stopPropagation()">样本</a>` : '',
+    ].filter(Boolean).join(' ');
     const rowCls = [r.has_detail ? 'clickable' : '', r.round === ACTIVE_ROUND ? 'active-row' : ''].filter(Boolean).join(' ');
     h += `<tr class="${{rowCls}}" data-round="${{esc(r.round)}}">
-      <td style="white-space:nowrap"><strong>${{esc(r.round)}}</strong>${{bestBadge}}<div style="font-size:11px;color:var(--muted)">base: ${{esc(r.base_checkpoint)}}</div></td>
+      <td style="white-space:nowrap"><strong>${{esc(r.round)}}</strong>${{bestBadge}}<div style="font-size:11px;color:var(--muted)">base: ${{esc(r.base_checkpoint)}}</div>${{refBadge}}${{links ? `<div style="margin-top:3px">${{links}}</div>` : ''}}</td>
       <td><strong>${{esc(r.single_change)}}</strong><div style="font-size:12px;color:var(--muted);margin-top:3px">${{esc(r.hypothesis)}}</div></td>
       <td style="font-size:12.5px">${{esc(learn)}}</td>
       <td style="font-size:12.5px">${{esc(expInfo)}}</td>
       <td style="font-size:12.5px;white-space:nowrap">${{metrics}}</td>
-      <td><span class="tag ${{vCls}}">${{esc(r.verdict.toUpperCase())}}</span>${{rb}}</td>
+      <td>${{renderVerdictBadge(r)}}${{rb}}</td>
       <td style="font-size:12.5px;color:#dbe5f4">${{esc(r.reflection)}}</td>
     </tr>`;
   }}
@@ -757,6 +924,77 @@ function renderEvolution() {{
   tbl.querySelectorAll('tr.clickable').forEach(tr => {{
     tr.addEventListener('click', () => selectRound(tr.dataset.round));
   }});
+}}
+
+// --- A2. Cross-Version Side-by-Side Comparison Matrix ---
+function initCompare() {{
+  const rounds = WS.rounds || [];
+  if (rounds.length < 2) return;
+  const picks = [];
+  const addUnique = rn => {{ if (rn && !picks.includes(rn) && rounds.some(r => r.round === rn)) picks.push(rn); }};
+  addUnique(rounds[0].round);
+  addUnique(WS.best_checkpoint);
+  addUnique(rounds[rounds.length - 1].round);
+  COMPARE_SELECTED = picks;
+  renderCompare();
+}}
+
+function renderCompare() {{
+  const rounds = WS.rounds || [];
+  const tabBox = document.getElementById('compare-tabs');
+  const tbl = document.getElementById('compare-tbl');
+  if (!tabBox || !tbl || rounds.length < 2) return;
+
+  tabBox.innerHTML = rounds.map(r => {{
+    const active = COMPARE_SELECTED.includes(r.round);
+    return `<button class="tab ${{active ? 'active' : ''}}" data-cmp="${{esc(r.round)}}">${{esc(r.round)}}${{r.round === WS.best_checkpoint ? ' ★' : ''}}</button>`;
+  }}).join('');
+  tabBox.querySelectorAll('.tab').forEach(btn => {{
+    btn.addEventListener('click', () => {{
+      const rn = btn.dataset.cmp;
+      if (COMPARE_SELECTED.includes(rn)) {{
+        if (COMPARE_SELECTED.length > 1) COMPARE_SELECTED = COMPARE_SELECTED.filter(x => x !== rn);
+      }} else {{
+        COMPARE_SELECTED.push(rn);
+      }}
+      renderCompare();
+    }});
+  }});
+
+  const cols = COMPARE_SELECTED.map(rn => rounds.find(r => r.round === rn)).filter(Boolean);
+  const allPersonas = [];
+  cols.forEach(r => {{
+    Object.keys(r.persona_scores || {{}}).forEach(pn => {{
+      if (!allPersonas.includes(pn)) allPersonas.push(pn);
+    }});
+  }});
+
+  const rows = [
+    ['相对裁决 / 绝对准入', r => renderVerdictBadge(r)],
+    ['核心盘 SSR', r => `<strong>${{fmtNum(r.ssr_core, 2)}}</strong> / 5.0`],
+    ['全量扩容 SSR', r => `<strong>${{fmtNum(r.ssr_all, 2)}}</strong> / 5.0`],
+    ['认可 / 留存率', r => `<strong>${{fmtNum(r.accept_pct, 1)}}%</strong>`],
+    ['硬伤 / 编造 / 矛盾', r => `<strong class="${{r.hard_defect_count === 0 ? 'green' : 'red'}}">${{r.hard_defect_count}} 项</strong>`],
+    ['角色数 · 样本数', r => `${{r.persona_count ?? '-'}} 角 · ${{r.sample_count ?? '-'}} 样`],
+    ['单变量改动', r => esc(r.single_change || '—')],
+    ['深度反思 / 标尺演进', r => [r.is_deep_reflection ? '🧠 深度反思' : '', r.metric_evolution ? `📏 ${{r.metric_evolution}}` : ''].filter(Boolean).map(esc).join('<br>') || '—'],
+  ];
+  allPersonas.forEach(pn => {{
+    rows.push([`角色 · ${{pn}}`, r => {{
+      const v = (r.persona_scores || {{}})[pn];
+      return v === undefined ? '<span style="color:var(--muted)">—</span>' : `<strong>${{fmtNum(v, 2)}}</strong>`;
+    }}]);
+  }});
+
+  let html = '<thead><tr><th style="width:190px">对比维度</th>' +
+    cols.map(r => `<th>${{esc(r.round)}}${{r.round === WS.best_checkpoint ? ' <span class="tag tag-best">BEST</span>' : ''}}</th>`).join('') +
+    '</tr></thead><tbody>';
+  for (const [label, fn] of rows) {{
+    html += `<tr><td style="color:var(--muted);font-weight:600;white-space:nowrap">${{esc(label)}}</td>` +
+      cols.map(r => `<td>${{fn(r)}}</td>`).join('') + '</tr>';
+  }}
+  html += '</tbody>';
+  tbl.innerHTML = html;
 }}
 
 // --- B. Single-Round Drill-Down ---
@@ -847,15 +1085,27 @@ function selectRound(rname) {{
     tr.classList.toggle('active-row', tr.dataset.round === rname);
   }});
 
+  const rLinks = document.getElementById('round-links');
+  if (rLinks) {{
+    const rMeta = (WS.rounds || []).find(r => r.round === rname) || {{}};
+    const art = rMeta.artifact_relpath || d.artifact_relpath || '';
+    const smp = rMeta.samples_relpath || d.samples_relpath || '';
+    rLinks.innerHTML = [
+      art ? `<a class="link-pill" href="${{esc(art)}}" target="_blank">📄 查看 ${{esc(rname)}} 产物</a>` : '',
+      smp ? `<a class="link-pill" href="${{esc(smp)}}" target="_blank">🧪 查看样本明细</a>` : '',
+    ].filter(Boolean).join('');
+  }}
+
   const heading = document.getElementById('detail-heading');
   if (heading) heading.innerHTML = `1. ${{esc(rname)}} 候选总览`;
 
   const cands = d.candidates || [];
   const groupLabel = {{ exp: '实验版', real: '真实标杆', benchmark: '真实标杆', ours: '旧基线', baseline: '旧基线' }};
-  let tblHtml = '<thead><tr><th>候选对象</th><th>SSR 均分</th><th>认可/留存率</th><th>方向校验</th><th>硬伤/编造/矛盾</th><th>角色数</th><th>裁决</th></tr></thead><tbody>';
+  let tblHtml = '<thead><tr><th>候选对象</th><th>SSR 均分</th><th>认可/留存率</th><th>方向校验</th><th>硬伤/编造/矛盾</th><th>角色数</th><th>绝对准入</th></tr></thead><tbody>';
   for (const c of cands) {{
     const scCls = c.ssr_mean >= 3.8 ? 'green' : (c.ssr_mean >= 3.2 ? 'yellow' : 'red');
     const hf = (c.hard_constraint_failures?.length || 0) + (c.hallucinations?.length || 0) + (c.continuity_slips?.length || 0);
+    const vCls = (c.verdict === 'PASS' && hf === 0) ? 'green' : 'red';
     tblHtml += `<tr>
       <td><span class="tag tag-${{esc(c.group)}}">${{esc(groupLabel[c.group] || c.group)}}</span> <strong>${{esc(c.label)}}</strong></td>
       <td><strong class="${{scCls}}">${{fmtNum(c.ssr_mean, 2)}}</strong> / 5</td>
@@ -863,13 +1113,12 @@ function selectRound(rname) {{
       <td>${{esc(c.framing_check)}}</td>
       <td class="${{hf === 0 ? 'green' : 'red'}}">${{hf}} 项</td>
       <td>${{(c.personas || []).length}}</td>
-      <td><strong>${{esc(c.verdict)}}</strong></td>
+      <td><strong class="${{vCls}}">${{esc(c.verdict)}}</strong></td>
     </tr>`;
   }}
   tblHtml += '</tbody>';
   document.getElementById('summary-table').innerHTML = tblHtml;
 
-  // Retention Chart
   const svg = document.getElementById('ret-svg');
   const legend = document.getElementById('ret-legend');
   const W = 920, H = 230, padL = 56, padR = 24, padT = 18, padB = 34;
@@ -902,7 +1151,6 @@ function selectRound(rname) {{
   renderCandTabs('hm-tabs', cands, renderHeatmap);
   renderCandTabs('ssr-tabs', cands, renderSSRCards);
 
-  // Arena
   const arenaSec = document.getElementById('arena-section');
   const arenaGrid = document.getElementById('arena-grid');
   if (d.arena && d.arena.length) {{
@@ -931,7 +1179,6 @@ function selectRound(rname) {{
     arenaGrid.innerHTML = '';
   }}
 
-  // Takeaways
   const tk = d.takeaways || {{}};
   const titles = tk.titles || ['P0 · 必改硬伤', 'P1 · 核心优化项', 'P2 · 探索与标杆笔记'];
   const tiers = [[titles[0], 'red', tk.P0 || []], [titles[1], 'yellow', tk.P1 || []], [titles[2], 'blue', tk.P2 || []]];
@@ -943,12 +1190,13 @@ function selectRound(rname) {{
 }}
 
 renderEvolution();
+initCompare();
 if (ACTIVE_ROUND) selectRound(ACTIVE_ROUND);
 </script>
 </body>
 </html>
 """
-    return html_out, required_ids
+    return html_out, required_ids, expect_personas
 
 
 def main() -> int:
@@ -970,8 +1218,8 @@ def main() -> int:
         return 1
 
     ws = load_workspace(td)
-    html_out, required_ids = build_html(ws, title_override=args.title)
-    verify_rendered_html(html_out, required_ids)
+    html_out, required_ids, expect_personas = build_html(ws, title_override=args.title)
+    verify_rendered_html(html_out, required_ids, expect_personas)
 
     out_path = Path(args.out).expanduser().resolve() if args.out else (td / "dashboard.html")
     out_path.parent.mkdir(parents=True, exist_ok=True)
