@@ -1,0 +1,6 @@
+interface:
+  display_name: "行为等价代码与架构精简"
+  short_description: "拓扑扫描、PR硬门禁、大仓分片与双视角Critic驱动的行为等价代码精简协议"
+  default_prompt: "使用 $codebase-slim 对当前模块执行行为 100% 等价的代码、架构与测试集精简，并跑完硬门禁与独立只读复审闭环。"
+  icon_small: "./assets/icon.svg"
+  icon_large: "./assets/icon.png"
