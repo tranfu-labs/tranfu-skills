@@ -1,5 +1,7 @@
 ---
 name: ui-guard
+display_name: UI Guard
+display_name_zh: 长程 UI 与 UX 防崩守护
 description: >-
   Auto-trigger when building new UI pages/components, refactoring existing views,
   writing Storybook stories, or reviewing visual/UX consistency in repositories
@@ -10,6 +12,10 @@ description: >-
   visual & UX blind review against the benchmark screenshot. Do NOT trigger for
   backend/logic-only tasks, 0->1 creative visual exploration, or trivial <10-line
   copy/style tweaks (L0 fast-path).
+version: 0.1.0
+author: aquarius-wing
+updated_at: 2026-12-17
+origin: own
 ---
 
 # UI Guard — 有既有设计风格下的长程 UI 与 UX 防崩协议

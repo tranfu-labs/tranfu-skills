@@ -1,4 +1,15 @@
-# ui-guard
+---
+description: Long-horizon UI consistency, UX hierarchy, and anti-drift guardian for repositories with an established design style and Storybook — anchoring to existing Primitives & a Canonical Benchmark, enforcing 5-slot pure-view stories with real play assertions, 6-way Chrome render/overflow/duplicate-story hard gates, and side-by-side visual blind review.
+prompt_examples:
+  - scene: Build a new page without drifting from the existing design system
+    prompt: Use $ui-guard to build the new BatchWithdrawPageView anchored to WithdrawPageView, with a single canonical 5-slot Story, Chrome capture hard gate, and side-by-side visual blind review.
+  - scene: Audit and fix a component's Storybook coverage and visual edge cases
+    prompt: Use $ui-guard to add canonical 5-slot stories with play assertions for CoinbaseAddressTable and verify zero cell/row overflow in Chrome.
+  - scene: Safely refine a shared Primitive without breaking sibling pages
+    prompt: Use $ui-guard (L2) to add an opt-in neutral total tone to PlanPanel while keeping all sibling pages visually unchanged.
+---
+
+# UI Guard
 
 Long-horizon UI consistency, UX hierarchy, and anti-drift workflow for repositories that already have an established design style and Storybook.
 
