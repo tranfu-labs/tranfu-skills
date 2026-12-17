@@ -1,0 +1,6 @@
+interface:
+  display_name: "日常功能交付协议"
+  short_description: "0/1/2-3轮分诊、零阻断正ROI活原型与docs/wip空目录门禁"
+  default_prompt: "按 $feature-delivery 规范评估并交付当前功能需求。"
+  icon_small: "./assets/icon.svg"
+  icon_large: "./assets/icon.png"
