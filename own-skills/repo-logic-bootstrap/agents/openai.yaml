@@ -1,0 +1,6 @@
+interface:
+  display_name: "仓库逻辑管理冷启动"
+  short_description: "实据提纯 ≤60 行模块 AGENTS.md、10 秒 PR 防漂移与脚本+盲审双门禁"
+  default_prompt: "使用 $repo-logic-bootstrap 给当前仓库搭建轻量、经代码实据校验的 AGENTS.md 逻辑管理基线。"
+  icon_small: "./assets/icon.svg"
+  icon_large: "./assets/icon.png"
