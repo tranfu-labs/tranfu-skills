@@ -1,0 +1,6 @@
+interface:
+  display_name: "UI Guard · 长程 UI 与 UX 防崩守护"
+  short_description: "在既有设计风格与 Storybook 仓库中，锚定原语与标杆、执行 6 维 Chrome 截屏硬检与并排真图盲审的长程 UI 守护协议"
+  default_prompt: "使用 $ui-guard 守护本次 UI 改动：先锚定现有 Primitives 与同类标杆 Story，再补齐唯一 5 槽位纯视图 Story 与 play 断言，跑通 Chrome 截屏硬检并对照标杆真图做并排视觉与 UX 盲审。"
+  icon_small: "./assets/icon.svg"
+  icon_large: "./assets/icon.png"
