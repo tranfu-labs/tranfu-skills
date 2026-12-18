@@ -1,0 +1,149 @@
+{
+  "version": "1.0.0",
+  "description": "Progressive-disclosure postmortem index. Query via scripts/match_postmortems.py; never bulk-load all case docs into context.",
+  "cases": [
+    {
+      "id": "PM-001",
+      "domain": "side-effects",
+      "severity": "P0",
+      "one_liner": "Removing an apparently unused static import can drop transitive top-level side effects (e.g. axios.defaults.timeout = 100000 & interceptors) that other pages implicitly rely on.",
+      "file_globs": ["src/request/*", "src/utils/*", "src/application.*", "src/components/Nav*"],
+      "diff_patterns": ["^-\\s*import\\s+.*(request|utils|axios|moment|polyfill)"],
+      "keywords": ["axios", "timeout", "interceptor", "barrel", "side-effect", "remove import", "解耦"],
+      "l1_check": "run_pr_gate.py:G4_DELETED_IMPORT_SIDE_EFFECT",
+      "doc": "cases/side-effects/PM-001-deleted-import-side-effect.md"
+    },
+    {
+      "id": "PM-002",
+      "domain": "async-resilience",
+      "severity": "P0",
+      "one_liner": "Wrapping React.lazy() in Suspense without an ErrorBoundary crashes the entire app to white-screen on rolling-deploy ChunkLoadError; lazy routes inside a shell also need a local Suspense around Outlet.",
+      "file_globs": ["src/router/*", "src/components/*", "src/pages/*"],
+      "diff_patterns": ["^\\+.*\\blazy\\s*\\("],
+      "keywords": ["React.lazy", "Suspense", "ErrorBoundary", "ChunkLoadError", "Outlet", "NotFound", "白屏"],
+      "l1_check": "run_pr_gate.py:G3_LAZY_NO_ERROR_BOUNDARY",
+      "doc": "cases/async-resilience/PM-002-lazy-without-error-boundary.md"
+    },
+    {
+      "id": "PM-003",
+      "domain": "async-resilience",
+      "severity": "P0",
+      "one_liner": "Dynamic import() for UI actions (e.g. mobile drawer gsap) or hover preloads without .catch() causes unhandled promise rejections and permanently freezes UI controls on flaky networks.",
+      "file_globs": ["src/router/*", "src/components/*", "src/pages/*"],
+      "diff_patterns": ["^\\+.*\\bimport\\s*\\("],
+      "keywords": ["dynamic import", "gsap", "preload", "onMouseEnter", "catch", "drawer", "移动端菜单"],
+      "l1_check": "run_pr_gate.py:G3_DYNAMIC_IMPORT_NO_CATCH",
+      "doc": "cases/async-resilience/PM-003-dynamic-import-no-catch-fallback.md"
+    },
+    {
+      "id": "PM-004",
+      "domain": "async-resilience",
+      "severity": "P0",
+      "one_liner": "Entrypoint dynamic import('./application') without .catch() leaves users permanently trapped behind a z-index:9999 #initial-page-loading splash on ChunkLoadError.",
+      "file_globs": ["src/index.*", "public/index.html"],
+      "diff_patterns": ["^\\+.*import\\s*\\(\\s*['\"]\\./application['\"]"],
+      "keywords": ["entry", "bootstrap", "initial-page-loading", "ChunkLoadError", "sessionStorage reload"],
+      "l1_check": "run_pr_gate.py:G3_DYNAMIC_IMPORT_NO_CATCH + boundary test",
+      "doc": "cases/async-resilience/PM-004-entry-bootstrap-loading-lockup.md"
+    },
+    {
+      "id": "PM-005",
+      "domain": "async-resilience",
+      "severity": "P1",
+      "one_liner": "Using bare setTimeout in async click handlers without ref-based clearTimeout, unmount cleanup, try/catch, and local @keyframes causes rapid-click stop races, post-unmount setState, and fragile animations.",
+      "file_globs": ["src/components/*"],
+      "diff_patterns": ["^\\+.*setTimeout\\s*\\(", "^\\+.*animation:.*rotate"],
+      "keywords": ["setTimeout", "clearTimeout", "keyframes", "rotate", "framer-motion", "刷新动画"],
+      "l1_check": "run_pr_gate.py:G3_SETTIMEOUT_NO_CLEANUP",
+      "doc": "cases/async-resilience/PM-005-reload-timer-race-unmount.md"
+    },
+    {
+      "id": "PM-006",
+      "domain": "i18n-routing",
+      "severity": "P0",
+      "one_liner": "Async i18next init without initImmediate:false leaves i18n.language undefined on import; using mixed-case (zh-CN) when routes/components check lowercase (zh-cn) triggers first-frame mismatches and double renders.",
+      "file_globs": ["src/i18n/*", "src/router/*"],
+      "diff_patterns": ["i18n\\.init\\(", "fallbackLng", "changeLanguage"],
+      "keywords": ["i18n", "initImmediate", "zh-CN", "zh-cn", "fallbackLng", "double render", "大小写"],
+      "l1_check": "i18n unit test asserting lowercase i18n.language synchronously on import",
+      "doc": "cases/i18n-routing/PM-006-i18n-case-mismatch-and-init-immediate.md"
+    },
+    {
+      "id": "PM-007",
+      "domain": "i18n-routing",
+      "severity": "P0",
+      "one_liner": "Fire-and-forget locale preloading alongside import('./application') flashes raw i18n keys under warm-cache or slow-network conditions; await Promise.allSettled + import() before mountApplication().",
+      "file_globs": ["src/i18n/*", "src/index.*", "src/application.*"],
+      "diff_patterns": ["preloadInitialLocale", "mountApplication", "DynamicLocaleBackend"],
+      "keywords": ["i18n", "preload", "raw key", "flash", "Promise.allSettled", "warm cache", "闪键"],
+      "l1_check": "CDP 250ms throttled warm-cache MutationObserver race probe",
+      "doc": "cases/i18n-routing/PM-007-i18n-warm-cache-raw-key-race.md"
+    },
+    {
+      "id": "PM-008",
+      "domain": "i18n-routing",
+      "severity": "P1",
+      "one_liner": "Falling back to an invalid locale prefix like '/en' instead of a canonical route locale ('en-us') causes localized links to hit language guards and redirect to 404.",
+      "file_globs": ["src/config/*", "src/router/*", "src/pages/Index/*"],
+      "diff_patterns": ["\\{\\{lang\\}\\}", "deployUrl", "i18n_langs"],
+      "keywords": ["hotChains", "locale", "en-us", "404", "deployUrl", "路由重定向"],
+      "l1_check": "Unit test asserting empty/mixed-case/invalid locales normalize to valid i18n_langs",
+      "doc": "cases/i18n-routing/PM-008-locale-url-fallback-404.md"
+    },
+    {
+      "id": "PM-009",
+      "domain": "build-cache-assets",
+      "severity": "P1",
+      "one_liner": "Webpack splitChunks maxSize:500000 shatters apps into 26-41 shards, while setting vendors minChunks:2 welds node_modules to src/ app code and busts 90% of returning-user cache on every deploy.",
+      "file_globs": ["config-overrides.*", "webpack.config.*"],
+      "diff_patterns": ["splitChunks", "maxSize", "cacheGroups"],
+      "keywords": ["webpack", "splitChunks", "maxSize", "vendors", "minChunks", "cache", "碎包"],
+      "l1_check": "Build audit verifying boot chunk count, pure src/ chunk size, and vendor separation",
+      "doc": "cases/build-cache-assets/PM-009-splitchunks-maxsize-and-vendor-coupling.md"
+    },
+    {
+      "id": "PM-010",
+      "domain": "build-cache-assets",
+      "severity": "P1",
+      "one_liner": "Replacing .png/.gif assets with .webp in main styles while missing a fallback/dark-mode selector causes duplicate downloads of both the old .png and new .webp.",
+      "file_globs": ["src/**/*.less", "src/**/*.css", "public/index.html"],
+      "diff_patterns": ["\\.webp", "dark/bg"],
+      "keywords": ["webp", "png", "dark mode", "duplicate image", "background", "暗色模式", "重复加载"],
+      "l1_check": "run_pr_gate.py:G5_REPLACED_ASSET_RESIDUAL + build/static/media scan",
+      "doc": "cases/build-cache-assets/PM-010-asset-replacement-residual-duplicate.md"
+    },
+    {
+      "id": "PM-011",
+      "domain": "build-cache-assets",
+      "severity": "P1",
+      "one_liner": "Replacing remote .ttf fonts with local() without covering all legacy CSS aliases/weight ranges breaks typography on Win/Linux; bare animated WebP without <picture> fallback or with decoding='async' risks legacy broken icons and first-frame flicker.",
+      "file_globs": ["public/index.html", "src/components/LoadingGif/*"],
+      "diff_patterns": ["@font-face", "decoding=", "loading.*\\.webp"],
+      "keywords": ["font-face", "PingFang", "font-weight", "picture", "decoding", "Safari", "WebP"],
+      "l1_check": "Boundary test asserting font-weight range, PingFang SC-Regular, <picture> WebP-first, no decoding='async'",
+      "doc": "cases/build-cache-assets/PM-011-font-weight-range-and-webp-fallback.md"
+    },
+    {
+      "id": "PM-012",
+      "domain": "testing",
+      "severity": "P0",
+      "one_liner": "Running only hand-picked Jest suites misses breakage in AST-based source tests and Jest path-alias (@/) resolution; always diff the FULL test suite against origin/main.",
+      "file_globs": ["src/utils/*", "src/request/*", "src/**/*.test.*"],
+      "diff_patterns": ["^\\+.*from\\s+['\"]@/", "export\\s+\\{"],
+      "keywords": ["jest", "test", "alias", "@/", "AST", "re-export", "全量测试"],
+      "l1_check": "diff_full_tests.py --base-json ... (assert new_failures == [])",
+      "doc": "cases/testing/PM-012-selective-testing-hides-ast-and-alias-breaks.md"
+    },
+    {
+      "id": "PM-013",
+      "domain": "testing",
+      "severity": "P1",
+      "one_liner": "Copying static config out of a heavy third-party package to avoid boot-time import causes silent drift when the package upgrades unless guarded by a Jest contract-alignment test.",
+      "file_globs": ["src/config/*"],
+      "diff_patterns": ["DEFAULT_.*CHAINS", "getDefaultHotChains"],
+      "keywords": ["ui-kit", "hotChains", "contract test", "config drift", "复制配置"],
+      "l1_check": "Jest contract test comparing local copy against upstream package export",
+      "doc": "cases/testing/PM-013-hardcoded-dep-copy-drift.md"
+    }
+  ]
+}
