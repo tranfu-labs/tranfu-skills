@@ -337,6 +337,11 @@ def load_symposiums(target_dir: Path) -> list[dict]:
     root_symp = target_dir / "symposium.json"
     if root_symp.is_file():
         files.append(root_symp)
+    rounds_root = target_dir / "rounds"
+    if rounds_root.is_dir():
+        for sub in sorted(rounds_root.iterdir()):
+            if sub.is_dir():
+                files.extend(sorted(sub.glob("symposium*.json")))
     out: list[dict] = []
     seen_ids: set[str] = set()
     for idx, f in enumerate(files, 1):
@@ -392,6 +397,98 @@ def load_symposiums(target_dir: Path) -> list[dict]:
                 "status": str(_pick(g, "status", "verdict", default="pending")).lower(),
             })
 
+        tp = int(cm.get("tp") or 0)
+        fp = int(cm.get("fp") or 0)
+        tn = int(cm.get("tn") or 0)
+        fn = int(cm.get("fn") or 0)
+        prec = float(cm.get("precision") or 0.0)
+        rec = float(cm.get("recall") or 0.0)
+        f1 = float(cm.get("f1") or 0.0)
+        if (tp + fp) > 0 and prec == 0.0:
+            prec = round(100.0 * tp / (tp + fp), 1)
+        if (tp + fn) > 0 and rec == 0.0:
+            rec = round(100.0 * tp / (tp + fn), 1)
+        if (prec + rec) > 0 and f1 == 0.0:
+            f1 = round(2.0 * prec * rec / (prec + rec), 1)
+
+        dossier_issues: list[str] = []
+
+        def _norm_tp_fp(items: list) -> list[dict]:
+            res = []
+            for i, it in enumerate(items, 1):
+                if isinstance(it, dict):
+                    tp_s = str(_pick(it, "tp_sample", "tp", "positive", default=""))
+                    fp_s = str(_pick(it, "fp_sample", "fp", "negative", default=""))
+                    q = str(_pick(it, "anomaly_question", "question", "anomaly", default=""))
+                    if not tp_s or not fp_s:
+                        dossier_issues.append(f"tp_vs_fp_pairs[{i-1}] 缺少 tp_sample 或 fp_sample")
+                    res.append({
+                        "pair_id": str(_pick(it, "pair_id", "id", "title", default=f"Pair-{i}")),
+                        "shared_conditions": str(_pick(it, "shared_conditions", "shared", default="")),
+                        "tp_sample": tp_s,
+                        "fp_sample": fp_s,
+                        "anomaly_question": q,
+                    })
+                else:
+                    dossier_issues.append(f"tp_vs_fp_pairs[{i-1}] 是纯字符串而非结构化对象 {{pair_id, tp_sample, fp_sample, anomaly_question}}")
+            return res
+
+        def _norm_tp_fn(items: list) -> list[dict]:
+            res = []
+            for i, it in enumerate(items, 1):
+                if isinstance(it, dict):
+                    fn_s = str(_pick(it, "fn_sample", "fn", "missed", default=""))
+                    q = str(_pick(it, "anomaly_question", "question", "anomaly", default=""))
+                    if not fn_s:
+                        dossier_issues.append(f"tp_vs_fn_pairs[{i-1}] 缺少 fn_sample")
+                    res.append({
+                        "pair_id": str(_pick(it, "pair_id", "id", "title", default=f"Miss-{i}")),
+                        "tp_sample": str(_pick(it, "tp_sample", "tp", default="")),
+                        "fn_sample": fn_s,
+                        "anomaly_question": q,
+                    })
+                else:
+                    dossier_issues.append(f"tp_vs_fn_pairs[{i-1}] 是纯字符串而非结构化对象 {{pair_id, fn_sample, anomaly_question}}")
+            return res
+
+        def _norm_eq(items: list) -> list[dict]:
+            res = []
+            for i, it in enumerate(items, 1):
+                if isinstance(it, dict):
+                    pa = str(_pick(it, "path_a", "a", default=""))
+                    pc = str(_pick(it, "path_c", "c", default=""))
+                    q = str(_pick(it, "question", "anomaly_question", default=""))
+                    if not pa or not pc:
+                        dossier_issues.append(f"equifinality_cases[{i-1}] 缺少 path_a 或 path_c")
+                    res.append({
+                        "case_id": str(_pick(it, "case_id", "id", "title", default=f"Eq-{i}")),
+                        "shared_outcome_b": str(_pick(it, "shared_outcome_b", "outcome", default="")),
+                        "path_a": pa,
+                        "path_c": pc,
+                        "question": q,
+                    })
+                else:
+                    dossier_issues.append(f"equifinality_cases[{i-1}] 是纯字符串而非结构化对象 {{case_id, path_a, path_c, question}}")
+            return res
+
+        norm_tp_fp = _norm_tp_fp(list(_pick(dossier, "tp_vs_fp_pairs", "tp_fp_pairs", default=[]) or []))
+        norm_tp_fn = _norm_tp_fn(list(_pick(dossier, "tp_vs_fn_pairs", "tp_fn_pairs", default=[]) or []))
+        norm_eq = _norm_eq(list(_pick(dossier, "equifinality_cases", "ac_cases", "equifinality", default=[]) or []))
+
+        norm_experts = list(raw.get("experts") or [])
+        if not norm_experts:
+            seen_exp: set[str] = set()
+            for st in norm_stages:
+                for c in (st.get("cards") or []):
+                    en = (c.get("expert_name") or "").strip()
+                    if en and en not in seen_exp:
+                        seen_exp.add(en)
+                        norm_experts.append({
+                            "id": c.get("expert_id") or f"E{len(norm_experts)+1}",
+                            "name": en,
+                            "distance": c.get("distance") or "专家",
+                        })
+
         out.append({
             "id": sid,
             "source_file": f.name,
@@ -400,22 +497,18 @@ def load_symposiums(target_dir: Path) -> list[dict]:
             "trigger_reason": str(_pick(raw, "trigger_reason", "reason", default="平台期触发跨界专家研讨会")),
             "topology_note": str(_pick(raw, "topology_note", "topology", default="星型中转 · 专家说人话，主 Agent 编基因")),
             "confusion_summary": {
-                "tp": int(cm.get("tp") or 0),
-                "fp": int(cm.get("fp") or 0),
-                "tn": int(cm.get("tn") or 0),
-                "fn": int(cm.get("fn") or 0),
-                "precision": float(cm.get("precision") or 0.0),
-                "recall": float(cm.get("recall") or 0.0),
-                "f1": float(cm.get("f1") or 0.0),
+                "tp": tp, "fp": fp, "tn": tn, "fn": fn,
+                "precision": prec, "recall": rec, "f1": f1,
                 "dataset_note": str(_pick(cm, "dataset_note", "note", default="仅探索集（未见 OOS 严格隔离）")),
             },
             "dossier": {
-                "tp_vs_fp_pairs": list(_pick(dossier, "tp_vs_fp_pairs", "tp_fp_pairs", default=[]) or []),
-                "tp_vs_fn_pairs": list(_pick(dossier, "tp_vs_fn_pairs", "tp_fn_pairs", default=[]) or []),
-                "equifinality_cases": list(_pick(dossier, "equifinality_cases", "ac_cases", "equifinality", default=[]) or []),
+                "tp_vs_fp_pairs": norm_tp_fp,
+                "tp_vs_fn_pairs": norm_tp_fn,
+                "equifinality_cases": norm_eq,
                 "exhausted_dimensions": list(_pick(dossier, "exhausted_dimensions", "blind_spots", default=[]) or []),
             },
-            "experts": list(raw.get("experts") or []),
+            "_dossier_issues": dossier_issues,
+            "experts": norm_experts,
             "dialogue_rounds": norm_stages,
             "gene_hypotheses": norm_genes,
         })
@@ -515,6 +608,11 @@ def load_workspace(target_dir: Path) -> dict:
                 "has_detail": rname in round_details,
             })
 
+        raw_best = str(ledger.get("best_checkpoint") or (rounds_summary[-1]["round"] if rounds_summary else "V0"))
+        # Case-insensitive normalization against actual rounds[].round
+        by_low = {r["round"].lower(): r["round"] for r in rounds_summary}
+        norm_best = by_low.get(raw_best.lower(), raw_best)
+
         return {
             "has_evolution": len(rounds_summary) > 0,
             "project": str(ledger.get("project") or target_dir.name),
@@ -523,7 +621,7 @@ def load_workspace(target_dir: Path) -> dict:
             "iteration_mode": str(ledger.get("iteration_mode") or "prompt"),
             "max_rounds": int(ledger.get("max_rounds") or 50),
             "stop_criteria": str(ledger.get("stop_criteria") or ""),
-            "best_checkpoint": str(ledger.get("best_checkpoint") or (rounds_summary[-1]["round"] if rounds_summary else "V0")),
+            "best_checkpoint": norm_best,
             "root_samples": root_samples,
             "rounds": rounds_summary,
             "details": round_details,
@@ -559,6 +657,10 @@ def validate_workspace_integrity(ws: dict, target_dir: Path, allow_incomplete: b
 
     rounds = ws.get("rounds") or []
     round_names = {r["round"] for r in rounds}
+    if rounds and ws.get("best_checkpoint") and ws["best_checkpoint"] not in round_names:
+        errors.append(
+            f"ledger.json 的 best_checkpoint='{ws['best_checkpoint']}' 在 rounds {sorted(round_names)} 中不存在，请修正。"
+        )
     matched_dirs = {Path(p).resolve() for p in (ws.get("_matched_round_dirs") or [])}
 
     rounds_root = target_dir / "rounds"
@@ -594,6 +696,14 @@ def validate_workspace_integrity(ws: dict, target_dir: Path, allow_incomplete: b
         valid_genes = sum(1 for g in genes if (g.get("name") or "").strip() and ((g.get("plain_rule") or g.get("formula") or "").strip()))
         if valid_genes == 0:
             errors.append(f"研讨会 {sid} ({src}) 未解析到任何有效基因条目（请检查 gene_hypotheses[].name / plain_rule）。")
+        cm = sp.get("confusion_summary") or {}
+        if (int(cm.get("tp") or 0) + int(cm.get("fp") or 0) + int(cm.get("tn") or 0) + int(cm.get("fn") or 0)) == 0:
+            errors.append(f"研讨会 {sid} ({src}) 的 confusion_summary 全为 0（缺少真实 TP/FP/TN/FN 计数）。")
+        for di in (sp.get("_dossier_issues") or []):
+            errors.append(f"研讨会 {sid} ({src}) 案卷格式错误：{di}")
+        dos = sp.get("dossier") or {}
+        if not (dos.get("tp_vs_fp_pairs") or dos.get("tp_vs_fn_pairs") or dos.get("equifinality_cases")):
+            errors.append(f"研讨会 {sid} ({src}) 的 dossier 案卷为空（至少需要 1 组结构化求异/找漏/求同对比）。")
 
     for w in warnings:
         print(f"[WARN] {w}", file=sys.stderr)
@@ -1708,6 +1818,8 @@ def main() -> int:
     ws = load_workspace(td)
     validate_workspace_integrity(ws, td, allow_incomplete=args.allow_incomplete)
     ws.pop("_matched_round_dirs", None)
+    for sp in (ws.get("symposiums") or []):
+        sp.pop("_dossier_issues", None)
     html_out, required_ids, expect_personas = build_html(ws, title_override=args.title)
     verify_rendered_html(html_out, required_ids, expect_personas, has_symposiums=bool(ws.get("symposiums")))
 
