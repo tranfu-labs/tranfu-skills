@@ -292,6 +292,17 @@ def load_round_detail(round_dir: Path, fallback_name: str = "", base_dir: Path |
     }
 
 
+def _pick(obj: dict, *keys, default=None):
+    """Return the first non-None (and non-empty string) value among alias keys."""
+    if not isinstance(obj, dict):
+        return default
+    for k in keys:
+        v = obj.get(k)
+        if v is not None and v != "":
+            return v
+    return default
+
+
 def find_round_dir(base_dir: Path, rname: str, rel_hint: str = "") -> Path | None:
     if rel_hint:
         p = (base_dir / rel_hint)
@@ -307,29 +318,145 @@ def find_round_dir(base_dir: Path, rname: str, rel_hint: str = "") -> Path | Non
     ):
         if cand.is_dir():
             return cand
+    # Case-insensitive fallback scan inside rounds/
+    rounds_root = base_dir / "rounds"
+    if rounds_root.is_dir():
+        target_low = rname.lower().strip()
+        for sub in sorted(rounds_root.iterdir()):
+            if sub.is_dir() and sub.name.lower().strip() == target_low:
+                return sub
     return None
+
+
+def load_symposiums(target_dir: Path) -> list[dict]:
+    """Discover and normalize optional Research Mode symposium JSON files (alias-tolerant)."""
+    files: list[Path] = []
+    symp_dir = target_dir / "symposiums"
+    if symp_dir.is_dir():
+        files.extend(sorted(symp_dir.glob("*.json")))
+    root_symp = target_dir / "symposium.json"
+    if root_symp.is_file():
+        files.append(root_symp)
+    out: list[dict] = []
+    seen_ids: set[str] = set()
+    for idx, f in enumerate(files, 1):
+        raw = load_json(f, None)
+        if not isinstance(raw, dict):
+            continue
+        sid = str(_pick(raw, "id", "symposium_id", "name", default=f"S{idx}"))
+        if sid in seen_ids:
+            continue
+        seen_ids.add(sid)
+        cm = _pick(raw, "confusion_summary", "confusion_matrix", "cm", default={}) or {}
+        dossier = _pick(raw, "dossier", "forensic_dossier", "evidence", default={}) or {}
+
+        raw_stages = _pick(raw, "dialogue_rounds", "stages", "rounds", "dialogue", default=[]) or []
+        norm_stages = []
+        for s_idx, st in enumerate(raw_stages, 1):
+            if not isinstance(st, dict):
+                continue
+            raw_cards = _pick(st, "cards", "messages", "speeches", "experts", "entries", default=[]) or []
+            norm_cards = []
+            for c_idx, c in enumerate(raw_cards, 1):
+                if not isinstance(c, dict):
+                    continue
+                norm_cards.append({
+                    "expert_id": str(_pick(c, "expert_id", "id", default=f"E{c_idx}")),
+                    "expert_name": str(_pick(c, "expert_name", "name", "speaker", "role", default=f"专家 {c_idx}")),
+                    "distance": str(_pick(c, "distance", "domain_distance", "tag", default="专家")),
+                    "target_anomaly": str(_pick(c, "target_anomaly", "target", "focus", default="")),
+                    "gene": str(_pick(c, "gene", "formula", default="")),
+                    "summary": str(_pick(c, "summary", "text", "content", "quote", "opinion", "message", default="")),
+                    "prediction": str(_pick(c, "prediction", "action", "next_step", default="")),
+                })
+            norm_stages.append({
+                "stage": str(_pick(st, "stage", "name", "title", "round", default=f"R{s_idx}")),
+                "rule": str(_pick(st, "rule", "desc", "description", default="")),
+                "cards": norm_cards,
+            })
+
+        raw_genes = _pick(raw, "gene_hypotheses", "genes", "hypotheses", "compiled_genes", default=[]) or []
+        norm_genes = []
+        for g_idx, g in enumerate(raw_genes, 1):
+            if not isinstance(g, dict):
+                continue
+            norm_genes.append({
+                "gene_id": str(_pick(g, "gene_id", "id", default=f"G{g_idx}")),
+                "name": str(_pick(g, "name", "title", default=f"基因 {g_idx}")),
+                "plain_rule": str(_pick(g, "plain_rule", "rule", "description", "summary", "formula", default="")),
+                "formula": str(_pick(g, "formula", "expression", "code", default="")),
+                "origin": str(_pick(g, "origin", "source", default="")),
+                "target_error": str(_pick(g, "target_error", "target", default="")),
+                "tested_in_round": str(_pick(g, "tested_in_round", "round", "verified_round", default="")),
+                "oos_result": str(_pick(g, "oos_result", "result", "outcome", default="")),
+                "status": str(_pick(g, "status", "verdict", default="pending")).lower(),
+            })
+
+        out.append({
+            "id": sid,
+            "source_file": f.name,
+            "title": str(_pick(raw, "title", "name", default=f"跨界专家研讨会 {sid}")),
+            "triggered_after_round": str(_pick(raw, "triggered_after_round", "after_round", "trigger_round", "round", default="")),
+            "trigger_reason": str(_pick(raw, "trigger_reason", "reason", default="平台期触发跨界专家研讨会")),
+            "topology_note": str(_pick(raw, "topology_note", "topology", default="星型中转 · 专家说人话，主 Agent 编基因")),
+            "confusion_summary": {
+                "tp": int(cm.get("tp") or 0),
+                "fp": int(cm.get("fp") or 0),
+                "tn": int(cm.get("tn") or 0),
+                "fn": int(cm.get("fn") or 0),
+                "precision": float(cm.get("precision") or 0.0),
+                "recall": float(cm.get("recall") or 0.0),
+                "f1": float(cm.get("f1") or 0.0),
+                "dataset_note": str(_pick(cm, "dataset_note", "note", default="仅探索集（未见 OOS 严格隔离）")),
+            },
+            "dossier": {
+                "tp_vs_fp_pairs": list(_pick(dossier, "tp_vs_fp_pairs", "tp_fp_pairs", default=[]) or []),
+                "tp_vs_fn_pairs": list(_pick(dossier, "tp_vs_fn_pairs", "tp_fn_pairs", default=[]) or []),
+                "equifinality_cases": list(_pick(dossier, "equifinality_cases", "ac_cases", "equifinality", default=[]) or []),
+                "exhausted_dimensions": list(_pick(dossier, "exhausted_dimensions", "blind_spots", default=[]) or []),
+            },
+            "experts": list(raw.get("experts") or []),
+            "dialogue_rounds": norm_stages,
+            "gene_hypotheses": norm_genes,
+        })
+    return out
 
 
 def load_workspace(target_dir: Path) -> dict:
     """Load either an experiment dir (ledger.json + rounds) or a single round dir."""
     ledger = load_json(target_dir / "ledger.json", None)
+    symposiums = load_symposiums(target_dir)
     rounds_summary = []
     round_details = {}
+    matched_round_dirs: set[Path] = set()
     root_samples = "samples.html" if (target_dir / "samples.html").exists() else ""
 
     if isinstance(ledger, dict) and isinstance(ledger.get("rounds"), list):
         for idx, r in enumerate(ledger["rounds"]):
-            rname = str(r.get("round") or f"V{idx}")
-            m = r.get("metrics") or {}
-            ssr_core = m.get("ssr_core") if m.get("ssr_core") is not None else m.get("ssr_mean")
-            ssr_all = m.get("ssr_all") if m.get("ssr_all") is not None else ssr_core
-            acc = m.get("accept_pct") if m.get("accept_pct") is not None else m.get("retention_end_pct")
+            rname = str(_pick(r, "round", "version", "round_id", "id", "name", default=f"V{idx}"))
+            m = _pick(r, "metrics", "eval", "scores", default={}) or {}
+            ssr_core = _pick(m, "ssr_core", "ssr_mean", "ssr")
+            if ssr_core is None:
+                ssr_core = _pick(r, "ssr_core", "ssr_mean", "ssr")
+            ssr_all = _pick(m, "ssr_all")
+            if ssr_all is None:
+                ssr_all = _pick(r, "ssr_all")
+            if ssr_all is None:
+                ssr_all = ssr_core
+            acc = _pick(m, "accept_pct", "retention_end_pct", "accept_rate")
+            if acc is None:
+                acc = _pick(r, "accept_pct", "retention_end_pct", "accept_rate")
 
-            rdir = find_round_dir(target_dir, rname, str(r.get("dashboard_relpath") or ""))
+            rel_hint = str(_pick(r, "dashboard_relpath", "round_dir", "review_dir", "review_relpath", "path", default=""))
+            rdir = find_round_dir(target_dir, rname, rel_hint)
+            if rdir:
+                matched_round_dirs.add(rdir.resolve())
             detail = load_round_detail(rdir, fallback_name=rname, base_dir=target_dir) if rdir else None
 
-            gate_verdict = str(r.get("gate_verdict") or "").upper()
-            hard_defects = m.get("hard_defect_count")
+            gate_verdict = str(_pick(r, "gate_verdict", "absolute_verdict", default="")).upper()
+            hard_defects = _pick(m, "hard_defect_count", "hard_defects")
+            if hard_defects is None:
+                hard_defects = _pick(r, "hard_defect_count", "hard_defects")
             persona_scores = {}
 
             if detail and detail["candidates"]:
@@ -368,6 +495,8 @@ def load_workspace(target_dir: Path) -> dict:
                 "expansion_added": str(r.get("expansion_added") or ""),
                 "metric_evolution": str(r.get("metric_evolution") or ""),
                 "is_deep_reflection": bool(r.get("is_deep_reflection") or False),
+                "symposium_gene": str(r.get("symposium_gene") or ""),
+                "objective_note": str(m.get("objective_note") or ""),
                 "verdict": str(r.get("verdict") or "keep").lower(),
                 "gate_verdict": gate_verdict,
                 "hard_defect_count": int(hard_defects or 0),
@@ -398,6 +527,8 @@ def load_workspace(target_dir: Path) -> dict:
             "root_samples": root_samples,
             "rounds": rounds_summary,
             "details": round_details,
+            "symposiums": symposiums,
+            "_matched_round_dirs": [str(p) for p in matched_round_dirs],
         }
 
     # Single-round directory mode
@@ -417,10 +548,64 @@ def load_workspace(target_dir: Path) -> dict:
         "root_samples": root_samples,
         "rounds": [],
         "details": round_details,
+        "symposiums": symposiums,
     }
 
 
-def verify_rendered_html(html_text: str, required_ids: list[str], expect_personas: bool) -> None:
+def validate_workspace_integrity(ws: dict, target_dir: Path, allow_incomplete: bool = False) -> None:
+    """Fail-fast gate against silent schema drift (e.g. V11 all-zeros or empty symposiums)."""
+    errors: list[str] = []
+    warnings: list[str] = []
+
+    rounds = ws.get("rounds") or []
+    round_names = {r["round"] for r in rounds}
+    matched_dirs = {Path(p).resolve() for p in (ws.get("_matched_round_dirs") or [])}
+
+    rounds_root = target_dir / "rounds"
+    unmatched_dirs: list[str] = []
+    if rounds_root.is_dir():
+        for sub in sorted(rounds_root.iterdir()):
+            if sub.is_dir() and sub.resolve() not in matched_dirs:
+                unmatched_dirs.append(sub.name)
+    if unmatched_dirs:
+        warnings.append(f"rounds/ 下存在未被 ledger.json 匹配的目录: {', '.join(unmatched_dirs)}")
+
+    for r in rounds:
+        if float(r.get("ssr_core") or 0.0) == 0.0 and float(r.get("accept_pct") or 0.0) == 0.0 and not r.get("has_detail"):
+            hint = f"（检测到未匹配目录: {', '.join(unmatched_dirs)}）" if unmatched_dirs else ""
+            errors.append(
+                f"轮次 '{r['round']}' 核心指标全为 0（ssr_core=0.0, accept_pct=0.0）且未匹配到 review.json{hint}。"
+                f"请检查 ledger.json 字段名（round/dashboard_relpath/metrics.ssr_core）或目录名是否一致。"
+            )
+
+    for sp in (ws.get("symposiums") or []):
+        sid = sp.get("id") or "S?"
+        src = sp.get("source_file") or "symposium.json"
+        trig = sp.get("triggered_after_round") or ""
+        if rounds and trig and trig not in round_names:
+            errors.append(
+                f"研讨会 {sid} ({src}) 的 triggered_after_round='{trig}' 在 ledger.json 轮次 {sorted(round_names)} 中不存在，曲线标记线将无法对齐。"
+            )
+        stages = sp.get("dialogue_rounds") or []
+        non_empty_quotes = sum(1 for st in stages for c in (st.get("cards") or []) if (c.get("summary") or "").strip())
+        if non_empty_quotes == 0:
+            errors.append(f"研讨会 {sid} ({src}) 未解析到任何有效专家发言（请检查 dialogue_rounds[].cards[].summary）。")
+        genes = sp.get("gene_hypotheses") or []
+        valid_genes = sum(1 for g in genes if (g.get("name") or "").strip() and ((g.get("plain_rule") or g.get("formula") or "").strip()))
+        if valid_genes == 0:
+            errors.append(f"研讨会 {sid} ({src}) 未解析到任何有效基因条目（请检查 gene_hypotheses[].name / plain_rule）。")
+
+    for w in warnings:
+        print(f"[WARN] {w}", file=sys.stderr)
+    if errors:
+        msg = "Dashboard integrity check FAILED (防止静默渲染出全 0 / 空壳):\n  - " + "\n  - ".join(errors)
+        if allow_incomplete:
+            print(f"[WARN] {msg}", file=sys.stderr)
+        else:
+            raise RuntimeError(msg)
+
+
+def verify_rendered_html(html_text: str, required_ids: list[str], expect_personas: bool, has_symposiums: bool = False) -> None:
     if not shutil.which("node"):
         print("[WARN] node not found in PATH; skipping DOM self-check.", file=sys.stderr)
         return
@@ -478,6 +663,18 @@ if ({exp_p}) {{
     }}
   }}
 }}
+if ({'true' if has_symposiums else 'false'}) {{
+  for (const sv of ['dialogue', 'dossier', 'genes']) {{
+    ACTIVE_SYMP_VIEW = sv;
+    renderSymposiums();
+    const sh = (elements['symp-content'] && elements['symp-content'].innerHTML) || '';
+    const stxt = sh.replace(/<[^>]+>/g, ' ');
+    if (sh.trim().length < 80 || /\\bundefined\\b|\\bNaN\\b/.test(stxt)) {{
+      console.error('SYMPOSIUM_VIEW_BROKEN:', sv);
+      process.exit(5);
+    }}
+  }}
+}}
 console.log('DOM_VERIFY_OK:', required.map(id => id + '=' + elements[id].innerHTML.length).join(' '));
 """
     with tempfile.NamedTemporaryFile("w", suffix=".mjs", delete=False, encoding="utf-8") as tf:
@@ -499,6 +696,7 @@ def build_html(ws: dict, title_override: str = "") -> tuple[str, list[str], bool
         "prompt": "迭代可复用配方（提示词）",
         "artifact": "直接增量迭代一次性成品",
         "hybrid": "配方 + 成品混合",
+        "research": "研究探索模式（解剖案卷 + 跨界研讨会 + 原子基因验证）",
     }.get(ws["iteration_mode"], ws["iteration_mode"])
 
     detail_keys = list(ws["details"].keys())
@@ -567,6 +765,23 @@ def build_html(ws: dict, title_override: str = "") -> tuple[str, list[str], bool
     <div style="overflow-x:auto"><table id="ledger-tbl"></table></div>
   </div>
   {compare_html}"""
+
+    symposium_html = ""
+    if ws.get("symposiums"):
+        required_ids.append("symp-content")
+        symposium_html = """
+  <div class="section" id="symposium-section" style="border-color:rgba(251,191,36,0.4)">
+    <div class="section-head">
+      <div>
+        <h2>🔬 研究解剖与边缘跨界专家研讨会（Symposium &amp; Gene Atlas）</h2>
+        <div class="section-desc">平台期触发 · 混淆矩阵最小对比对（TP/FP/TN/FN）+ A/C 等价路径解剖 → 星型低冗余 3 轮跨界对话 → 原子基因回主闭环验真</div>
+      </div>
+      <div class="tabs" id="symp-id-tabs" style="margin-bottom:0"></div>
+    </div>
+    <div id="symp-meta-bar" class="symp-meta-bar"></div>
+    <div class="tabs" id="symp-view-tabs"></div>
+    <div id="symp-content"></div>
+  </div>"""
 
     detail_html = ""
     if detail_keys:
@@ -772,6 +987,45 @@ def build_html(ws: dict, title_override: str = "") -> tuple[str, list[str], bool
   .tier-card h3 {{ margin:0 0 8px; font-size:14px; }}
   .tier-card ul {{ margin:0; padding-left:18px; font-size:13px; color:#dbe5f4; }}
   .tier-card li {{ margin-bottom:6px; }}
+
+  .symp-meta-bar {{
+    display:flex; flex-wrap:wrap; gap:10px 22px; align-items:center;
+    padding:4px 0 14px; margin-bottom:14px; border-bottom:1px solid var(--border); font-size:12.5px; color:var(--muted);
+  }}
+  .symp-meta-bar strong {{ color:var(--text); font-weight:600; }}
+  .cm-strip {{ display:flex; height:10px; border-radius:999px; overflow:hidden; background:var(--panel-2); margin:10px 0 14px; gap:2px; }}
+  .cm-metrics {{ display:flex; flex-wrap:wrap; gap:20px; align-items:baseline; margin-bottom:18px; }}
+  .cm-stat {{ display:flex; align-items:baseline; gap:6px; font-size:12.5px; color:var(--muted); }}
+  .cm-stat b {{ font-size:20px; font-weight:700; }}
+  .dos-list {{ display:flex; flex-direction:column; gap:0; margin-bottom:16px; }}
+  .dos-row {{ display:grid; grid-template-columns:1fr 1.2fr; gap:18px; padding:11px 0; border-bottom:1px solid rgba(37,48,71,0.65); font-size:13px; align-items:start; }}
+  .dos-row:last-child {{ border-bottom:none; }}
+  .dos-q {{ color:#fde68a; font-weight:500; }}
+  .tl-wrap {{ display:flex; flex-direction:column; gap:22px; padding-left:16px; border-left:2px solid var(--border); margin-top:6px; }}
+  .tl-stage-head {{ display:flex; align-items:baseline; gap:10px; flex-wrap:wrap; margin-bottom:10px; position:relative; }}
+  .tl-dot {{ position:absolute; left:-22px; top:5px; width:10px; height:10px; border-radius:50%; background:var(--yellow); box-shadow:0 0 0 3px var(--panel); }}
+  .tl-quotes {{ display:grid; grid-template-columns:repeat(auto-fit, minmax(280px, 1fr)); gap:14px 20px; }}
+  .tl-quote {{ padding:2px 0 2px 12px; border-left:3px solid var(--accent); }}
+  .tl-quote.far {{ border-left-color:var(--purple); }}
+  .tl-speaker {{ font-size:12.5px; font-weight:650; margin-bottom:4px; display:flex; align-items:center; gap:8px; }}
+  .tl-speaker span {{ font-weight:400; font-size:11.5px; color:var(--muted); }}
+  .tl-text {{ font-size:13.5px; color:#e2e8f0; line-height:1.6; }}
+  .tl-sub {{ font-size:12px; color:var(--muted); margin-top:4px; }}
+  .code-inline {{ font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:12px; color:#d8b4fe; background:rgba(192,132,252,0.09); padding:2px 6px; border-radius:4px; }}
+  .genome-svg-wrap {{ margin:6px 0 18px; overflow-x:auto; }}
+  .locus-list {{ display:flex; flex-direction:column; }}
+  .locus-row {{ display:grid; grid-template-columns:110px 1fr 220px; gap:16px; align-items:center; padding:12px 0; border-bottom:1px solid rgba(37,48,71,0.65); }}
+  .locus-row:last-child {{ border-bottom:none; }}
+  .locus-row.knockout {{ opacity:0.68; }}
+  .locus-id-wrap {{ display:flex; align-items:center; gap:10px; }}
+  .dna-bars {{ display:flex; align-items:center; gap:2.5px; height:28px; }}
+  .dna-bars i {{ display:block; width:3px; border-radius:2px; font-style:normal; }}
+  .locus-code {{ font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:12px; color:#c4b5fd; margin-top:4px; }}
+  .locus-row.knockout .locus-code {{ text-decoration:line-through; color:var(--muted); }}
+  .locus-fit {{ text-align:right; }}
+  .tag-symp {{ background:rgba(251,191,36,0.16); color:var(--yellow); border:1px solid rgba(251,191,36,0.4); margin-top:4px; }}
+  .tag-far {{ background:rgba(192,132,252,0.16); color:var(--purple); border:1px solid rgba(192,132,252,0.38); }}
+  .tag-near {{ background:rgba(96,165,250,0.15); color:var(--accent); border:1px solid rgba(96,165,250,0.35); }}
 </style>
 </head>
 <body>
@@ -818,6 +1072,7 @@ def build_html(ws: dict, title_override: str = "") -> tuple[str, list[str], bool
     </div>
   </div>
   {evo_html}
+  {symposium_html}
   {detail_html}
 </div>
 
@@ -877,6 +1132,15 @@ function renderEvolution() {{
   drawLine(rounds.map(r => r.ssr_core), ySSR, '#60a5fa');
   drawLine(rounds.map(r => r.ssr_all), ySSR, '#c084fc', '5 3');
   drawLine(rounds.map(r => r.accept_pct), yRet, '#34d399', '2 3');
+  (WS.symposiums || []).forEach(sp => {{
+    const idx = rounds.findIndex(r => r.round === sp.triggered_after_round);
+    if (idx >= 0) {{
+      const mx = idx < rounds.length - 1 ? (xs[idx] + xs[idx + 1]) / 2 : xs[idx] + 12;
+      out += `<line x1="${{mx}}" y1="${{pT}}" x2="${{mx}}" y2="${{H - pB}}" stroke="#fbbf24" stroke-width="2" stroke-dasharray="5 3" />`;
+      out += `<rect x="${{mx - 48}}" y="${{pT - 2}}" width="96" height="18" rx="4" fill="#182032" stroke="#fbbf24" stroke-width="1" />`;
+      out += `<text x="${{mx}}" y="${{pT + 10}}" fill="#fbbf24" font-size="10.5" font-weight="700" text-anchor="middle">🔬 研讨会 ${{esc(sp.id)}}</text>`;
+    }}
+  }});
   out += `<g font-size="11.5" fill="#94a3b8">
     <circle cx="${{pL + 8}}" cy="12" r="4" fill="#60a5fa"/><text x="${{pL + 16}}" y="16">核心盘 SSR</text>
     <circle cx="${{pL + 105}}" cy="12" r="4" fill="#c084fc"/><text x="${{pL + 113}}" y="16">全量扩容 SSR</text>
@@ -889,6 +1153,7 @@ function renderEvolution() {{
   for (const r of rounds) {{
     const bestBadge = r.round === WS.best_checkpoint ? '<span class="tag tag-best">BEST</span>' : '';
     const refBadge = r.is_deep_reflection ? '<div><span class="tag tag-reflect">🧠 深度反思</span></div>' : '';
+    const sympBadge = r.symposium_gene ? `<div><span class="tag tag-symp">🔬 ${{esc(r.symposium_gene)}}</span></div>` : '';
     const learnParts = [];
     if (r.learning_case) learnParts.push(`案例：${{r.learning_case}}`);
     if (r.extracted_technique) learnParts.push(`技法：${{r.extracted_technique}}`);
@@ -900,6 +1165,7 @@ function renderEvolution() {{
       r.ssr_all !== r.ssr_core ? `全量SSR: <strong>${{fmtNum(r.ssr_all, 2)}}</strong>` : '',
       `认可: <strong>${{fmtNum(r.accept_pct, 1)}}%</strong>`,
       `硬伤: <strong class="${{r.hard_defect_count === 0 ? 'green' : 'red'}}">${{r.hard_defect_count}}</strong>`,
+      r.objective_note ? `<span style="color:#fbbf24">${{esc(r.objective_note)}}</span>` : '',
       r.blind_vs_best ? `vs最佳: ${{esc(r.blind_vs_best)}}` : '',
       r.blind_vs_benchmark ? `vs标杆: ${{esc(r.blind_vs_benchmark)}}` : '',
     ].filter(Boolean).join('<br>');
@@ -910,7 +1176,7 @@ function renderEvolution() {{
     ].filter(Boolean).join(' ');
     const rowCls = [r.has_detail ? 'clickable' : '', r.round === ACTIVE_ROUND ? 'active-row' : ''].filter(Boolean).join(' ');
     h += `<tr class="${{rowCls}}" data-round="${{esc(r.round)}}">
-      <td style="white-space:nowrap"><strong>${{esc(r.round)}}</strong>${{bestBadge}}<div style="font-size:11px;color:var(--muted)">base: ${{esc(r.base_checkpoint)}}</div>${{refBadge}}${{links ? `<div style="margin-top:3px">${{links}}</div>` : ''}}</td>
+      <td style="white-space:nowrap"><strong>${{esc(r.round)}}</strong>${{bestBadge}}<div style="font-size:11px;color:var(--muted)">base: ${{esc(r.base_checkpoint)}}</div>${{refBadge}}${{sympBadge}}${{links ? `<div style="margin-top:3px">${{links}}</div>` : ''}}</td>
       <td><strong>${{esc(r.single_change)}}</strong><div style="font-size:12px;color:var(--muted);margin-top:3px">${{esc(r.hypothesis)}}</div></td>
       <td style="font-size:12.5px">${{esc(learn)}}</td>
       <td style="font-size:12.5px">${{esc(expInfo)}}</td>
@@ -1189,8 +1455,229 @@ function selectRound(rname) {{
   ).join('');
 }}
 
+// --- A3. Research Symposium & Atomic Gene Atlas ---
+let ACTIVE_SYMP_IDX = 0;
+let ACTIVE_SYMP_VIEW = 'dialogue';
+
+function renderSymposiums() {{
+  const symps = WS.symposiums || [];
+  if (!symps.length) return;
+  const sp = symps[ACTIVE_SYMP_IDX] || symps[0];
+  const idTabs = document.getElementById('symp-id-tabs');
+  if (idTabs) {{
+    idTabs.innerHTML = symps.map((s, i) =>
+      `<button class="tab ${{i === ACTIVE_SYMP_IDX ? 'active' : ''}}" data-sidx="${{i}}">${{esc(s.id)}} · ${{esc(s.triggered_after_round || '平台期')}}后</button>`
+    ).join('');
+    idTabs.querySelectorAll('.tab').forEach(b => b.addEventListener('click', () => {{
+      ACTIVE_SYMP_IDX = Number(b.dataset.sidx);
+      renderSymposiums();
+    }}));
+  }}
+
+  const metaBar = document.getElementById('symp-meta-bar');
+  if (metaBar) {{
+    const expertsTxt = (sp.experts || []).map(e => `${{esc(e.name)}}（${{esc(e.distance || '专家')}}）`).join(' · ');
+    metaBar.innerHTML = `
+      <div>触发：<strong>${{esc(sp.trigger_reason)}}</strong></div>
+      <div>机制：<strong>${{esc(sp.topology_note)}}</strong></div>
+      <div>席位：<strong>${{expertsTxt}}</strong></div>
+    `;
+  }}
+
+  const views = [
+    ['dialogue', '① 跨界 3 轮自然语言研讨'],
+    ['dossier', '② 会前反常案卷（TP/FP/FN + A/C）'],
+    ['genes', '③ 主 Agent 基因编译与 OOS 验真'],
+  ];
+  const vTabs = document.getElementById('symp-view-tabs');
+  if (vTabs) {{
+    vTabs.innerHTML = views.map(([k, lbl]) =>
+      `<button class="tab ${{k === ACTIVE_SYMP_VIEW ? 'active' : ''}}" data-sview="${{k}}">${{lbl}}</button>`
+    ).join('');
+    vTabs.querySelectorAll('.tab').forEach(b => b.addEventListener('click', () => {{
+      ACTIVE_SYMP_VIEW = b.dataset.sview;
+      renderSymposiums();
+    }}));
+  }}
+
+  const box = document.getElementById('symp-content');
+  if (!box) return;
+
+  if (ACTIVE_SYMP_VIEW === 'dossier') {{
+    const cm = sp.confusion_summary || {{}};
+    const dos = sp.dossier || {{}};
+    const tot = Math.max(1, (cm.tp || 0) + (cm.fp || 0) + (cm.fn || 0) + (cm.tn || 0));
+    let h = `<div style="font-size:12px;color:var(--muted)">${{esc(cm.dataset_note || '')}} · Precision <strong>${{fmtNum(cm.precision, 1)}}%</strong> · Recall <strong>${{fmtNum(cm.recall, 1)}}%</strong> · F1 <strong>${{fmtNum(cm.f1, 1)}}%</strong></div>`;
+    h += `<div class="cm-strip">
+      <div style="width:${{((cm.tp||0)/tot*100).toFixed(1)}}%;background:var(--green)" title="TP ${{cm.tp||0}}"></div>
+      <div style="width:${{((cm.fp||0)/tot*100).toFixed(1)}}%;background:var(--red)" title="FP ${{cm.fp||0}}"></div>
+      <div style="width:${{((cm.fn||0)/tot*100).toFixed(1)}}%;background:var(--yellow)" title="FN ${{cm.fn||0}}"></div>
+      <div style="width:${{((cm.tn||0)/tot*100).toFixed(1)}}%;background:var(--accent);opacity:0.5" title="TN ${{cm.tn||0}}"></div>
+    </div>
+    <div class="cm-metrics">
+      <div class="cm-stat"><b class="green">${{cm.tp ?? 0}}</b> <span>TP 正确命中</span></div>
+      <div class="cm-stat"><b class="red">${{cm.fp ?? 0}}</b> <span>FP 条件满却未发生</span></div>
+      <div class="cm-stat"><b class="yellow">${{cm.fn ?? 0}}</b> <span>FN 条件未满却发生</span></div>
+      <div class="cm-stat"><b class="blue">${{cm.tn ?? 0}}</b> <span>TN 正确排除</span></div>
+    </div>`;
+
+    const rowsHtml = [];
+    (dos.tp_vs_fp_pairs || []).forEach(p => {{
+      rowsHtml.push(`<div class="dos-row">
+        <div>
+          <div style="font-weight:650;margin-bottom:4px;color:var(--red)">求异 · ${{esc(p.pair_id || '')}}</div>
+          <div style="color:var(--muted);font-size:12px">正例：${{esc(p.tp_sample || '')}}</div>
+          <div style="color:var(--muted);font-size:12px;margin-top:2px">反例：${{esc(p.fp_sample || '')}}</div>
+        </div>
+        <div class="dos-q">${{esc(p.anomaly_question || '')}}</div>
+      </div>`);
+    }});
+    (dos.tp_vs_fn_pairs || []).forEach(p => {{
+      rowsHtml.push(`<div class="dos-row">
+        <div>
+          <div style="font-weight:650;margin-bottom:4px;color:var(--yellow)">找漏 · ${{esc(p.pair_id || '')}}</div>
+          <div style="color:var(--muted);font-size:12px">漏报：${{esc(p.fn_sample || '')}}</div>
+        </div>
+        <div class="dos-q">${{esc(p.anomaly_question || '')}}</div>
+      </div>`);
+    }});
+    (dos.equifinality_cases || []).forEach(c => {{
+      rowsHtml.push(`<div class="dos-row">
+        <div>
+          <div style="font-weight:650;margin-bottom:4px;color:var(--purple)">求同 · ${{esc(c.case_id || '')}}</div>
+          <div style="color:var(--muted);font-size:12px">A：${{esc(c.path_a || '')}} · C：${{esc(c.path_c || '')}}</div>
+        </div>
+        <div class="dos-q">${{esc(c.question || '')}}</div>
+      </div>`);
+    }});
+    if (rowsHtml.length) h += `<div class="dos-list">${{rowsHtml.join('')}}</div>`;
+
+    if ((dos.exhausted_dimensions || []).length) {{
+      h += `<div style="font-size:12px;color:var(--muted);padding-top:8px">已证伪盲区（禁止重复）：${{dos.exhausted_dimensions.map(esc).join(' · ')}}</div>`;
+    }}
+    box.innerHTML = h;
+    return;
+  }}
+
+  if (ACTIVE_SYMP_VIEW === 'dialogue') {{
+    const stages = sp.dialogue_rounds || [];
+    box.innerHTML = `<div class="tl-wrap">` + stages.map(st => {{
+      const quotes = (st.cards || []).map(c => {{
+        const isFar = String(c.distance || '').includes('远');
+        return `<div class="tl-quote ${{isFar ? 'far' : ''}}">
+          <div class="tl-speaker">${{esc(c.expert_name || c.expert_id || '专家')}} <span>${{esc(c.distance || '')}}${{c.target_anomaly ? ' · ' + esc(c.target_anomaly) : ''}}</span></div>
+          <div class="tl-text">“${{esc(c.summary || '')}}”</div>
+          ${{c.prediction ? `<div class="tl-sub">▸ ${{esc(c.prediction)}}</div>` : ''}}
+        </div>`;
+      }}).join('');
+      return `<div>
+        <div class="tl-stage-head">
+          <span class="tl-dot"></span>
+          <strong style="font-size:14px;color:var(--yellow)">${{esc(st.stage || '')}}</strong>
+          <span style="font-size:12px;color:var(--muted)">${{esc(st.rule || '')}}</span>
+        </div>
+        <div class="tl-quotes">${{quotes}}</div>
+      </div>`;
+    }}).join('') + `</div>`;
+    return;
+  }}
+
+  // genes view (SVG Genome Chromosome Sequence + Locus Expression Rows)
+  const genes = sp.gene_hypotheses || [];
+  const activeGenes = genes.filter(g => String(g.status || '').toLowerCase() === 'verified');
+  const koGenes = genes.filter(g => String(g.status || '').toLowerCase() !== 'verified');
+
+  // Build sleek horizontal SVG Chromosome Sequence
+  const W = 940, H = koGenes.length ? 168 : 96;
+  const mainY = 44, koY = 124;
+  let svg = `<svg viewBox="0 0 ${{W}} ${{H}}" style="width:100%;max-height:${{H + 10}}px;display:block">`;
+  // Subtle double-helix sine backbone behind main strand
+  let wave1 = '', wave2 = '';
+  for (let x = 28; x <= W - 150; x += 12) {{
+    const dy = Math.sin((x - 28) / 24) * 5;
+    wave1 += `${{x}},${{(mainY + dy).toFixed(1)}} `;
+    wave2 += `${{x}},${{(mainY - dy).toFixed(1)}} `;
+  }}
+  svg += `<polyline fill="none" stroke="rgba(192,132,252,0.22)" stroke-width="1.5" points="${{wave1}}" />`;
+  svg += `<polyline fill="none" stroke="rgba(52,211,153,0.22)" stroke-width="1.5" points="${{wave2}}" />`;
+  svg += `<line x1="28" y1="${{mainY}}" x2="${{W - 148}}" y2="${{mainY}}" stroke="#34d399" stroke-width="2.5" stroke-opacity="0.7" />`;
+
+  // Start codon
+  svg += `<circle cx="28" cy="${{mainY}}" r="5" fill="#60a5fa" />`;
+  svg += `<text x="28" y="${{mainY - 14}}" fill="#94a3b8" font-size="10.5" text-anchor="middle">5' 起点</text>`;
+
+  // Expressed active exons on main strand
+  const nAct = Math.max(1, activeGenes.length);
+  const segSpan = (W - 220) / nAct;
+  activeGenes.forEach((g, idx) => {{
+    const cx = 74 + segSpan * idx + segSpan * 0.45;
+    const bw = Math.min(230, segSpan - 36);
+    const bx = cx - bw / 2;
+    const col = idx % 2 === 0 ? '#34d399' : '#c084fc';
+    svg += `<rect x="${{bx}}" y="${{mainY - 16}}" width="${{bw}}" height="32" rx="16" fill="#121826" stroke="${{col}}" stroke-width="2" />`;
+    svg += `<circle cx="${{bx + 16}}" cy="${{mainY}}" r="4" fill="${{col}}" />`;
+    const shortName = String(g.name || '').slice(0, 13);
+    svg += `<text x="${{bx + 28}}" y="${{mainY + 4}}" fill="#e6edf7" font-size="12" font-weight="700">${{esc(g.gene_id)}} · ${{esc(shortName)}}</text>`;
+    svg += `<text x="${{cx}}" y="${{mainY - 23}}" fill="${{col}}" font-size="10.5" font-weight="600" text-anchor="middle">显性表达 · ${{esc(g.tested_in_round || '')}}</text>`;
+  }});
+
+  // Phenotype output node at 3' end
+  svg += `<polygon points="${{W - 152}},${{mainY - 5}} ${{W - 142}},${{mainY}} ${{W - 152}},${{mainY + 5}}" fill="#34d399" />`;
+  svg += `<rect x="${{W - 138}}" y="${{mainY - 18}}" width="126" height="36" rx="8" fill="rgba(52,211,153,0.14)" stroke="#34d399" stroke-width="1.5" />`;
+  svg += `<text x="${{W - 75}}" y="${{mainY - 2}}" fill="#34d399" font-size="11" font-weight="700" text-anchor="middle">3' 表达表型</text>`;
+  svg += `<text x="${{W - 75}}" y="${{mainY + 12}}" fill="#e6edf7" font-size="11" font-weight="600" text-anchor="middle">BEST · ${{esc(WS.best_checkpoint || 'PASS')}}</text>`;
+
+  // Spliced-out / knocked-out genes branching below
+  if (koGenes.length) {{
+    const koSpan = (W - 220) / koGenes.length;
+    koGenes.forEach((g, idx) => {{
+      const cx = 74 + koSpan * idx + koSpan * 0.45;
+      const bw = Math.min(220, koSpan - 36);
+      const bx = cx - bw / 2;
+      svg += `<path d="M ${{cx}} ${{mainY + 16}} C ${{cx}} ${{mainY + 52}}, ${{cx}} ${{koY - 40}}, ${{cx}} ${{koY - 15}}" fill="none" stroke="#f87171" stroke-width="1.4" stroke-dasharray="4 3" stroke-opacity="0.65" />`;
+      svg += `<rect x="${{bx}}" y="${{koY - 15}}" width="${{bw}}" height="30" rx="15" fill="rgba(248,113,113,0.06)" stroke="rgba(248,113,113,0.45)" stroke-width="1.4" stroke-dasharray="4 3" />`;
+      const shortName = String(g.name || '').slice(0, 12);
+      svg += `<text x="${{cx}}" y="${{koY + 4}}" fill="#fca5a5" font-size="11.5" text-anchor="middle">✕ ${{esc(g.gene_id)}} · ${{esc(shortName)}}</text>`;
+      svg += `<text x="${{cx}}" y="${{koY + 28}}" fill="#94a3b8" font-size="10" text-anchor="middle">OOS 淘汰剪接 · ${{esc(g.tested_in_round || '')}}</text>`;
+    }});
+  }}
+  svg += `</svg>`;
+
+  const barcodeHeights = [[12, 24, 16, 26], [22, 14, 26, 18], [18, 26, 12, 20], [26, 16, 22, 14]];
+  const rows = genes.map((g, idx) => {{
+    const isOk = String(g.status || '').toLowerCase() === 'verified';
+    const col = isOk ? (idx % 2 === 0 ? 'var(--green)' : 'var(--purple)') : 'var(--red)';
+    const hs = barcodeHeights[idx % barcodeHeights.length];
+    const bars = hs.map(h => `<i style="height:${{h}}px;background:${{col}};opacity:${{isOk ? '0.9' : '0.45'}}"></i>`).join('');
+    const desc = g.plain_rule || g.formula || '';
+    const roundPrefix = g.tested_in_round ? `${{g.tested_in_round}} · ` : '';
+    return `<div class="locus-row ${{isOk ? '' : 'knockout'}}">
+      <div class="locus-id-wrap">
+        <div class="dna-bars">${{bars}}</div>
+        <div>
+          <div style="font-weight:700;font-size:14px;color:${{isOk ? 'var(--text)' : 'var(--red)'}}">${{esc(g.gene_id || '')}}</div>
+          <div style="font-size:11px;color:var(--muted)">${{isOk ? '显性保留' : '淘汰'}}</div>
+        </div>
+      </div>
+      <div>
+        <div style="font-size:13.5px;font-weight:650">${{esc(g.name || '')}}</div>
+        <div style="font-size:12.5px;color:var(--muted);margin-top:2px;${{isOk ? '' : 'text-decoration:line-through'}}">${{esc(desc)}}</div>
+      </div>
+      <div class="locus-fit">
+        <div style="font-size:13px;font-weight:650;color:${{isOk ? 'var(--green)' : 'var(--red)'}}">${{esc(roundPrefix + (g.oos_result || '—'))}}</div>
+      </div>
+    </div>`;
+  }}).join('');
+
+  box.innerHTML = `
+    <div class="genome-svg-wrap">${{svg}}</div>
+    <div class="locus-list">${{rows}}</div>
+  `;
+}}
+
 renderEvolution();
 initCompare();
+renderSymposiums();
 if (ACTIVE_ROUND) selectRound(ACTIVE_ROUND);
 </script>
 </body>
@@ -1206,6 +1693,7 @@ def main() -> int:
     ap.add_argument("--out", help="Output HTML path (default: <target_dir>/dashboard.html)")
     ap.add_argument("--title", default="", help="Optional custom page title")
     ap.add_argument("--open", action="store_true", help="Open rendered HTML in default browser")
+    ap.add_argument("--allow-incomplete", action="store_true", help="Warn instead of failing on zero-metric rounds or incomplete symposiums")
     args = ap.parse_args()
 
     target = args.dir_flag or args.target_dir
@@ -1218,8 +1706,10 @@ def main() -> int:
         return 1
 
     ws = load_workspace(td)
+    validate_workspace_integrity(ws, td, allow_incomplete=args.allow_incomplete)
+    ws.pop("_matched_round_dirs", None)
     html_out, required_ids, expect_personas = build_html(ws, title_override=args.title)
-    verify_rendered_html(html_out, required_ids, expect_personas)
+    verify_rendered_html(html_out, required_ids, expect_personas, has_symposiums=bool(ws.get("symposiums")))
 
     out_path = Path(args.out).expanduser().resolve() if args.out else (td / "dashboard.html")
     out_path.parent.mkdir(parents=True, exist_ok=True)
