@@ -7,7 +7,7 @@ description: >
   Shifts from human trial-and-error to an autonomous Agent loop guarded by framing checks, orthogonal SSR blind review, domain anti-slop catalogs, ML-style best-ckpt rollback & early stopping, live HTML dashboards, and SHA-256 tamper-proof gates.
   Use when a user wants to iteratively refine subjective quality across multiple rounds ("帮我迭代优化 X", "效果不好多试几轮").
   Do NOT trigger for single-shot explicit edits, pure Q&A, or tasks fully verified by existing unit tests alone.
-version: 0.1.5
+version: 0.1.6
 author: aquarius-wing
 updated_at: 2026-12-18
 origin: own
@@ -31,6 +31,7 @@ origin: own
 2. **迭代模式（按是否需要复用自适应，不写死）**
    - **模式 A · 迭代可复用「配方」（默认）**：被迭代的对象是**提示词 / 策略代码 / 分析规则**，每轮改配方 → 重新跑样本产出结果 → 盲审结果产物。适合所有**可复用任务**（播客、研报、分类流、交易/分析脚本、数据管线等），严禁只手动修单次输出稿而不改配方。
    - **模式 B · 直接增量迭代成品（仅限一次性交付物）**：直接在当前成品上增量修改 → 盲审产物。**仅用于没有复用需求的一次性原型、交互网页或单次文档**，避免为了套壳而每轮推倒重来。
+   - **可选扩展 · 研究/探索模式（Research Mode）**：针对策略逆向、根因探索、未知维度发现类任务，在平台期（连续 5 轮无提升）用「解剖案卷（TP/FP/TN/FN 最小对比对 + A/C 等价路径）+ 边缘跨界专家 3 轮星型研讨会」替代单兵深度反思，详见 `references/expert-symposium.md`。
    - 若用户未指定，Agent 按任务是否需要复用推荐一档并在开局一句话确认。
 3. **评审角色面板与核心痛点**
    - 围绕**核心评审物**列出 **3–5 位**互相制衡的具体真实角色（具体消费场景 + 痛点 + 弃用底线，绝不套用空泛模板，详见 `references/ssr-blind-review.md`）。
@@ -64,6 +65,7 @@ origin: own
 - **盲审 Prompt 白名单（防泄题）**：发给盲审 Subagent 的提示词仅允许 4 项白名单内容——**角色设定、评审入口与消费方式、基于用户原始目标的通用体验路径、输出格式**。严禁把版本号、本轮改动清单或具体新增功能/按钮名夹带进 `profile` 或 `评审路径` 诱导勾兑。
 - **客观脚本不能替代独立盲审**：跑完客观打分/确定性硬检后，同一轮内仍须并发派发独立盲审 Subagent，不能只跑脚本不派评委。
 - **先自由吐槽，再映射 L1–L5 SSR 分**（防 LLM 直接打分扎堆 4.0–4.5），跑完用 `scripts/aggregate_reviews.py`（配合 `--prev-review` 防跨轮结构漂移）汇总为标准 `review.json`。
+- **拦截即原会话打回二次修正（最多 2 次，防静默填 0）**：当 `aggregate_reviews.py`、`render_dashboard.py` 或主持人门禁拦截到子 Agent 输出违规（如 JSON 缺字段、分段丢失、`ssr_score` 越界、专家夹带代码/`[]` 或 R2 违规赞美）时，**严禁主 Agent 替写凑数或直接填 0**，应直接用 `send_message` 沿原 `conversationId` 发回精确报错让该子 Agent **二次修正**（最多 2 次；仍失败则标为 `invalid` 诚实记账）。若是 `ledger.json` / `symposiums/*.json` 字段名或目录名漂移被 `render_dashboard.py` 拦停，主 Agent 按报错提示当场修复并重跑，直到 `DOM_VERIFY_OK`。
 - **自定义交互 HTML 交付铁律**：凡新生成或大改的自定义交互 HTML，交付给用户前必须经真实浏览器检查（零控制台报错、零 `undefined`/`NaN`、核心交互可用）。
 - 反 AI Slop 避雷清单位于 `references/anti-slop/`，按领域按需加载，不要把无关领域的清单塞给评审（尤其不要给审“内容”的角色塞“网页 UI”清单）。
 
@@ -121,6 +123,7 @@ origin: own
 
 - `references/program-template.md`：轻量实验宪法模板（含核心评审物锁、停止目标与深度反思条件、标尺进化与无偏扩容计划）
 - `references/ssr-blind-review.md`：独立零上下文 SSR 盲审模板（1 角色 = 1 并发 Subagent，含 `primary_target` 边界锁与角色红线）
+- `references/expert-symposium.md`：研究模式专用——混淆矩阵解剖案卷 + 边缘跨界专家 3 轮低冗余研讨会与原子基因图谱协议
 - `references/ledger-schema.json`：诚实实验账本规范（分离相对 `verdict` 与绝对 `gate_verdict`，含深度反思、标尺进化与产物直链字段）
 - `references/anti-slop/`：按领域拆分、按需加载的 AI Slop 避雷清单（切勿跨领域混塞）
 - `scripts/aggregate_reviews.py`：并发单角色盲审 JSON 汇总脚本（含跨轮结构与核心角色一致性校验）
