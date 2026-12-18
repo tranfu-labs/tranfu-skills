@@ -7,9 +7,9 @@ description: >
   Shifts from human trial-and-error to an autonomous Agent loop guarded by framing checks, orthogonal SSR blind review, domain anti-slop catalogs, ML-style best-ckpt rollback & early stopping, live HTML dashboards, and SHA-256 tamper-proof gates.
   Use when a user wants to iteratively refine subjective quality across multiple rounds ("帮我迭代优化 X", "效果不好多试几轮").
   Do NOT trigger for single-shot explicit edits, pure Q&A, or tasks fully verified by existing unit tests alone.
-version: 0.1.4
+version: 0.1.5
 author: aquarius-wing
-updated_at: 2026-12-16
+updated_at: 2026-12-18
 origin: own
 ---
 
@@ -60,6 +60,8 @@ origin: own
 
 ### 独立盲审与执行纪律铁律
 - **1 角色 = 1 全新并发 Subagent**：**严禁写作者自评，也绝不让 1 个 Agent 一人分饰多角**（防同脑串味）。每轮为每位角色各起 1 个全新的无状态 `flash` Subagent 并发盲审，彼此不可见；待评产物必须去标识化（去掉版本号、文件名暗示），只喂最终真实形态的成品。
+- **按角色匹配真实评审模态**：谁消费成品，就用什么真实模态看成品——终端用户、产品、视觉、体验类角色评审 HTML/网页时，**默认必须通过真实浏览器访问实际操作（或至少看真实渲染截图）**，严禁靠 `read_file` 读源码脑补效果；**仅代码审查员 / 安全审计员 / 架构师等工程角色才看源码**。
+- **盲审 Prompt 白名单（防泄题）**：发给盲审 Subagent 的提示词仅允许 4 项白名单内容——**角色设定、评审入口与消费方式、基于用户原始目标的通用体验路径、输出格式**。严禁把版本号、本轮改动清单或具体新增功能/按钮名夹带进 `profile` 或 `评审路径` 诱导勾兑。
 - **客观脚本不能替代独立盲审**：跑完客观打分/确定性硬检后，同一轮内仍须并发派发独立盲审 Subagent，不能只跑脚本不派评委。
 - **先自由吐槽，再映射 L1–L5 SSR 分**（防 LLM 直接打分扎堆 4.0–4.5），跑完用 `scripts/aggregate_reviews.py`（配合 `--prev-review` 防跨轮结构漂移）汇总为标准 `review.json`。
 - **自定义交互 HTML 交付铁律**：凡新生成或大改的自定义交互 HTML，交付给用户前必须经真实浏览器检查（零控制台报错、零 `undefined`/`NaN`、核心交互可用）。
@@ -96,6 +98,7 @@ origin: own
    ```bash
    python3 ~/.agents/skills/agent-iter-craft/scripts/render_dashboard.py --dir <exp-dir>
    ```
+   - **存放路径铁律（防被当成普通文件无法直接预览）**：`<exp-dir>` 与 `dashboard.html` **严禁放进 `scratch/` 临时目录**（如 `brain/<cid>/scratch/...`），必须直接放在会话的 **Artifact 根目录**下（如 `brain/<cid>/<project>-iter/dashboard.html`），或通过带 `ArtifactMetadata` 的原生写文件工具输出，确保用户点击链接即可直接以 HTML 看板预览打开。
    - 同一份 `dashboard.html` 有机整合：**上方多轮演进总览（V0 → Vn 曲线 + 分离 `keep`/`PASS` 的诚实账本）**、**跨版本横向对比矩阵（一列一版本、一行一维度）**、**下方可点击切换的单轮盲审详情（留存曲线、角色热力图、SSR 卡片、1v1 竞技场、P0/P1/P2 及产物/样本明细入口）**；直接指向单轮目录也能独立渲染。
    - 内置**容错拆包**与 **Node.js DOM 渲染自检**（拦截空卡片、JS 报错与 `undefined`/`NaN`）；首轮完成即主动提供可访问链接（`--open` 或本地静态服务）。
 
