@@ -102,9 +102,29 @@ def main() -> int:
         p = Path(inp)
         data = json.loads(p.read_text(encoding="utf-8"))
         pid = str(data.get("id") or p.stem)
-        raw_score = float(data.get("ssr_score", 0.0))
+        raw_score = data.get("ssr_score")
+        if raw_score is None:
+            raw_score = data.get("ssr_mean") if data.get("ssr_mean") is not None else data.get("score")
+        raw_score = float(raw_score if raw_score is not None else 0.0)
         if not math.isfinite(raw_score) or raw_score < 1.0 or raw_score > 5.0:
             print(f"ERROR: Invalid ssr_score={raw_score} in {p} (must be finite float in [1.0, 5.0])", file=sys.stderr)
+            return 2
+
+        raw_state = data.get("final_state") or data.get("state") or data.get("status")
+        if not raw_state or not str(raw_state).strip():
+            print(f"ERROR: Missing final_state in {p} (must be one of accept/friction/reject)", file=sys.stderr)
+            return 2
+
+        critique = str(
+            data.get("summary_critique")
+            or data.get("overall_reaction")
+            or data.get("overall_comment")
+            or data.get("critique")
+            or data.get("comment")
+            or ""
+        ).strip()
+        if not critique:
+            print(f"ERROR: Empty summary_critique in {p} (subagent must provide natural-language critique)", file=sys.stderr)
             return 2
 
         personas.append({
@@ -112,10 +132,10 @@ def main() -> int:
             "name": str(data.get("name") or pid),
             "tag": str(data.get("tag") or ""),
             "ssr_score": round(raw_score, 2),
-            "final_state": str(data.get("final_state", "reject")).lower(),
+            "final_state": str(raw_state).lower().strip(),
             "skipped_segments": data.get("skipped_segments") or [],
             "segments": data.get("segments") or [],
-            "summary_critique": str(data.get("summary_critique") or ""),
+            "summary_critique": critique,
         })
 
         fc = str(data.get("framing_check") or "").strip()
@@ -174,6 +194,8 @@ def main() -> int:
     out_obj = {
         "artifact_sha256": "",
         "verdict": "PASS" if passed else "FAIL",
+        "ssr_mean": mean_ssr,
+        "accept_pct": ret_pct,
         "framing_check": " | ".join(framing_issues) if framing_issues else "aligned",
         "hard_constraint_failures": hard_fails,
         "hallucinations": hallucinations,

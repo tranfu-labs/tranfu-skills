@@ -47,6 +47,29 @@
 
 ## 四、会后落回主闭环与看板记录
 
-1. 将研讨会全过程保存为 `<exp-dir>/symposiums/<id>.json`（结构见 `render_dashboard.py` 支持的 `symposium` 规范）。
+1. 将研讨会全过程保存为 `<exp-dir>/symposiums/<id>.json`（必须严格按下方最小规范填写，严禁把 `dossier` 写成纯字符串数组或漏填 `confusion_summary`，否则会被 `render_dashboard.py` 硬门禁拦截）。
 2. 主持人按「正交度 × 验证成本」挑选 Top 1–2 个原子基因，**逐个单变量**带回 `agent-iter-craft` 主闭环，在探索集 + **多批未见 OOS 样本**上跑实验验真伪。
 3. 验证通过 → 写入 `gene_hypotheses` 状态为 `verified`；验证失败 → 标为 `falsified` 进入黑名单，下次研讨会直接避开。
+
+### `symposiums/s1.json` 最小标准结构（防字段漂移）
+```json
+{
+  "id": "S1",
+  "triggered_after_round": "V5",
+  "trigger_reason": "连续 5 轮无提升，触发跨界研讨会",
+  "confusion_summary": { "tp": 21, "fp": 26, "tn": 56, "fn": 17, "dataset_note": "探索集 DEV（OOS 严格隔离）" },
+  "dossier": {
+    "tp_vs_fp_pairs": [{ "pair_id": "Pair-1", "tp_sample": "正例描述", "fp_sample": "反例描述", "anomaly_question": "核心疑问？" }],
+    "tp_vs_fn_pairs": [{ "pair_id": "Miss-1", "fn_sample": "漏报描述", "anomaly_question": "核心疑问？" }],
+    "equifinality_cases": [{ "case_id": "Eq-1", "path_a": "路径A", "path_c": "路径C", "question": "共同底层诱因？" }],
+    "exhausted_dimensions": ["已证伪维度1"]
+  },
+  "experts": [{ "id": "E1", "name": "专家名", "distance": "近域|远域跨界" }],
+  "dialogue_rounds": [
+    { "stage": "R1 · 盲发直觉", "rule": "≤60字大白话", "cards": [{ "expert_id": "E1", "expert_name": "专家名", "distance": "远域跨界", "summary": "纯人话洞察" }] }
+  ],
+  "gene_hypotheses": [
+    { "gene_id": "G1", "name": "基因名", "plain_rule": "一句话人话规则", "tested_in_round": "V6", "oos_result": "OOS 结果", "status": "verified|falsified" }
+  ]
+}
+```
