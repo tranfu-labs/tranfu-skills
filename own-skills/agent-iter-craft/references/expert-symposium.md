@@ -48,6 +48,7 @@
 ## 四、会后落回主闭环与看板记录
 
 1. 将研讨会全过程保存为 `<exp-dir>/symposiums/<id>.json`（必须严格按下方最小规范填写，严禁把 `dossier` 写成纯字符串数组或漏填 `confusion_summary`，否则会被 `render_dashboard.py` 硬门禁拦截）。
+   - **正负例口径锁**：在 `confusion_summary.dataset_note` 里先写死 `Positive = 什么`（如“交易开仓”或“缺陷拦截”），上下统一——**严禁混淆矩阵按“放行视角”算出 `FN=0`，下方却按“捉虫视角”往 `tp_vs_fn_pairs` 里硬塞案例**；若某项为 0，对应对比列表留空即可。
 2. 主持人按「正交度 × 验证成本」挑选 Top 1–2 个原子基因，**逐个单变量**带回 `agent-iter-craft` 主闭环，在探索集 + **多批未见 OOS 样本**上跑实验验真伪。
 3. 验证通过 → 写入 `gene_hypotheses` 状态为 `verified`；验证失败 → 标为 `falsified` 进入黑名单，下次研讨会直接避开。
 

@@ -475,7 +475,15 @@ def load_symposiums(target_dir: Path) -> list[dict]:
         norm_tp_fn = _norm_tp_fn(list(_pick(dossier, "tp_vs_fn_pairs", "tp_fn_pairs", default=[]) or []))
         norm_eq = _norm_eq(list(_pick(dossier, "equifinality_cases", "ac_cases", "equifinality", default=[]) or []))
 
-        norm_experts = list(raw.get("experts") or [])
+        raw_experts = list(raw.get("experts") or [])
+        norm_experts = []
+        for e_idx, e in enumerate(raw_experts, 1):
+            if isinstance(e, dict):
+                norm_experts.append({
+                    "id": str(_pick(e, "id", "expert_id", default=f"E{e_idx}")),
+                    "name": str(_pick(e, "name", "expert_name", default=f"专家 {e_idx}")),
+                    "distance": str(_pick(e, "distance", "domain", "domain_distance", "tag", default="专家")),
+                })
         if not norm_experts:
             seen_exp: set[str] = set()
             for st in norm_stages:
@@ -704,6 +712,10 @@ def validate_workspace_integrity(ws: dict, target_dir: Path, allow_incomplete: b
         dos = sp.get("dossier") or {}
         if not (dos.get("tp_vs_fp_pairs") or dos.get("tp_vs_fn_pairs") or dos.get("equifinality_cases")):
             errors.append(f"研讨会 {sid} ({src}) 的 dossier 案卷为空（至少需要 1 组结构化求异/找漏/求同对比）。")
+        if int(cm.get("fn") or 0) == 0 and (dos.get("tp_vs_fn_pairs") or []):
+            warnings.append(f"研讨会 {sid} ({src}) 口径提醒：confusion_summary.fn=0 但 dossier.tp_vs_fn_pairs 非空，请检查是否正负例视角反转（放行视角 vs 捉虫视角）。")
+        if int(cm.get("fp") or 0) == 0 and (dos.get("tp_vs_fp_pairs") or []):
+            warnings.append(f"研讨会 {sid} ({src}) 口径提醒：confusion_summary.fp=0 但 dossier.tp_vs_fp_pairs 非空，请检查是否正负例视角反转。")
 
     for w in warnings:
         print(f"[WARN] {w}", file=sys.stderr)
