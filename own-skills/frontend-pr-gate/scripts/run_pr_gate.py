@@ -11,7 +11,9 @@ Runs fast, deterministic static checks on `git diff <base>..HEAD` (zero LLM cost
 """
 import argparse
 import json
+import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -155,7 +157,7 @@ def parse_diff_by_file(diff_text: str):
     return files
 
 
-def run_gates(repo: Path, base: str, head: str, max_code_files: int):
+def run_gates(repo: Path, base: str, head: str, max_code_files: int, run_repo_checks: bool = False):
     changed_files = [f for f in git_out(repo, "diff", "--name-only", f"{base}..{head}").splitlines() if f]
     diff_text = git_out(
         repo, "diff", "-U3", f"{base}..{head}", "--", ".",
@@ -216,15 +218,45 @@ def run_gates(repo: Path, base: str, head: str, max_code_files: int):
                         "message": "Added console.log statement; remove debug logging before PR.",
                     })
 
-            # 3a. Newly added React.lazy without ErrorBoundary (allow router files if MainLayout/router has ErrorBoundary)
+            # 3a. Newly added React.lazy without ErrorBoundary
+            # Only route-table files (src/router/index.*) may inherit shell ErrorBoundary;
+            # layout chrome widgets (Sider, Header, Footer, BottomNav) MUST have a local ErrorBoundary
+            # so a non-core widget 503 never triggers full-page reload or wipes active forms (PM-018).
             if re.search(r"\blazy\s*\(", added_text):
                 has_local_eb = "ErrorBoundary" in head_content
-                is_router_covered = f.startswith("src/router/") and shell_has_eb
-                if not has_local_eb and not is_router_covered:
+                is_router_table = bool(re.match(r"^src/router/index\.(ts|tsx|js|jsx)$", f)) and shell_has_eb
+                if not has_local_eb and not is_router_table:
                     errors.append({
                         "gate": "G3_LAZY_NO_ERROR_BOUNDARY",
                         "file": f,
-                        "message": "Added React.lazy() without an ErrorBoundary covering it (risk: ChunkLoadError white-screen).",
+                        "message": "Added React.lazy() without a local ErrorBoundary in the same file (risk: ChunkLoadError white-screen or non-core widget crashing parent page).",
+                    })
+
+            # 3d. Dynamic import() placed AFTER irreversible on-chain/user side-effect calls (PM-017)
+            if re.search(r"\bawait\s+import\s*\(", added_text):
+                lines = head_content.splitlines()
+                side_effect_re = re.compile(
+                    r"\b(ensurePermit2Approval|preparePermit2|buildPermit2Permits|approveERC20|approveToken|signTypedData|signMessage|sendTransaction)\b"
+                )
+                for idx, line in enumerate(lines):
+                    if re.search(r"\bawait\s+import\s*\(", line) and not line.strip().startswith("//"):
+                        window_before = "\n".join(lines[max(0, idx - 35):idx])
+                        m_se = side_effect_re.search(window_before)
+                        if m_se:
+                            errors.append({
+                                "gate": "G6_LAZY_IMPORT_AFTER_SIDE_EFFECT",
+                                "file": f,
+                                "message": f"Dynamic await import() at L{idx + 1} appears after irreversible call '{m_se.group(1)}'; preload SDK chunk BEFORE approval/signing (PM-017).",
+                            })
+                            break
+
+            # 3e. i18n.changeLanguage inside catch block without request-sequence race guard (PM-020)
+            if re.search(r"\bi18n\.changeLanguage\s*\(", added_text) and "catch" in added_text:
+                if not re.search(r"(languageRequest|requestId|requestSeq|requestBefore|seq\s*!==|token\s*!==)", head_content):
+                    warnings.append({
+                        "gate": "G7_I18N_FALLBACK_RACE",
+                        "file": f,
+                        "message": "Calls i18n.changeLanguage() in error/fallback path without a monotonic request sequence guard (risk: stale fallback overwriting newer user locale switch, PM-020).",
                     })
 
             # 3b. Newly added dynamic import().then( without .catch(
@@ -306,6 +338,48 @@ def run_gates(repo: Path, base: str, head: str, max_code_files: int):
         except subprocess.CalledProcessError:
             pass
 
+    # 5b. Auto-detect & run repo package.json check:* scripts (e.g. check:i18n) when enabled
+    if run_repo_checks:
+        pkg_path = repo / "package.json"
+        if pkg_path.is_file():
+            try:
+                pkg = json.loads(pkg_path.read_text(encoding="utf-8"))
+                scripts = pkg.get("scripts") or {}
+                check_scripts = sorted(k for k in scripts if k.startswith("check:"))
+                env = os.environ.copy()
+                # Also surface bundled ripgrep if rg is not on default PATH
+                if not shutil.which("rg", path=env.get("PATH", "")):
+                    for candidate in (
+                        "/opt/homebrew/bin",
+                        "/usr/local/bin",
+                    ):
+                        if (Path(candidate) / "rg").is_file():
+                            env["PATH"] = f"{candidate}:{env.get('PATH', '')}"
+                            break
+                for script_name in check_scripts:
+                    proc = subprocess.run(
+                        ["npm", "run", script_name],
+                        cwd=str(repo),
+                        env=env,
+                        capture_output=True,
+                        text=True,
+                        timeout=120,
+                    )
+                    if proc.returncode != 0:
+                        tail = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip().splitlines()[-8:]
+                        errors.append({
+                            "gate": "G8_REPO_CHECK_FAILED",
+                            "file": f"npm run {script_name}",
+                            "message": f"Repo script 'npm run {script_name}' failed (exit {proc.returncode}); never skip missing CLI or check:* failures.",
+                            "leftovers": tail,
+                        })
+            except Exception as exc:
+                errors.append({
+                    "gate": "G8_REPO_CHECK_FAILED",
+                    "file": "package.json",
+                    "message": f"Failed to execute repo check:* scripts: {exc}",
+                })
+
     # 6. Progressive Postmortem Match
     matched_postmortems = match_cases(repo, base, head, [], top_k=5)
 
@@ -329,10 +403,11 @@ def main():
     ap.add_argument("--base", default="origin/main", help="Base ref")
     ap.add_argument("--head", default="HEAD", help="Head ref")
     ap.add_argument("--max-code-files", type=int, default=15, help="Soft limit for atomic PR code files")
+    ap.add_argument("--run-repo-checks", action="store_true", help="Also execute package.json check:* scripts (e.g. check:i18n) as hard gates")
     ap.add_argument("--json", action="store_true", help="Print JSON output")
     args = ap.parse_args()
 
-    res = run_gates(Path(args.repo).resolve(), args.base, args.head, args.max_code_files)
+    res = run_gates(Path(args.repo).resolve(), args.base, args.head, args.max_code_files, run_repo_checks=args.run_repo_checks)
     if args.json:
         print(json.dumps(res, indent=2, ensure_ascii=False))
     else:

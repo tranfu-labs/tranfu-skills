@@ -47,6 +47,8 @@ function handleAction(user, item) {
 - **每一个动态 `import()` 必配 `.catch()`**：hover 预加载用 `.catch(() => {})`；UI 交互依赖的 `import()`（如动画库）在 `.catch()` 中提供原生样式/逻辑降级；启动入口的 `import()` 必须移除全屏 loading 遮罩并提供重试按钮。
 - **每一个 `setTimeout` / `setInterval` / 订阅必配清理**：用 `useRef` 保存 timer 与 `mountedRef`，重复触发前先 `clearTimeout`，组件卸载时统一清理。
 - **复制三方静态配置必配契约单测**：为了解耦首屏包而抽离三方库静态配置时，必须补充一条测试直接对比上游包导出，防止依赖升级后静默漂移。
+- **替换底层核心库必做边界等价单测**：用轻量实现替代重型库（如 `ethers.getFeeData`、`moment-timezone`）时，必须逐项对照旧实现验证 `0` / `null` / `undefined` / 单接口失败 / 批量请求语义等价。
+- **懒加载全局 Provider/弹窗前先盘点隐式副作用**：切为按需挂载前，核对原组件的匿名态功能入口（如清缓存）、挂载即弹 toast、跨标签页 `storage` 监听与后台到期定时器，防止静默丢失。
 
 ## 4. 原子化 PR 范围控制
 

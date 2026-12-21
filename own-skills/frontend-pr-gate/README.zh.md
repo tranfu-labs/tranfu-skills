@@ -1,5 +1,5 @@
 ---
-description: 前端低缺陷 PR 交付与渐进式错题本门禁系统：前置解耦与浅嵌套编码规范（L0）、零 Token 本地确定性硬检与全量单测差集脚本（L1）、基于 JSON 索引的 O(1) 按需错题本召回与 8 条精炼红队清单（L2），以及将新 Bug 沉淀为永久护栏的错题进化飞轮（L3）。
+description: 前端低缺陷 PR 交付与渐进式错题本门禁系统：前置解耦与浅嵌套编码规范（L0）、零 Token 本地确定性硬检与 Jest/Vitest 全量单测差集脚本（L1）、基于 JSON 索引的 O(1) 按需错题本召回与 9 条精炼红队清单（L2），以及将新 Bug 沉淀为永久护栏的错题进化飞轮（L3）。
 prompt_examples:
   - scene: 重构前端模块并要求浅嵌套、低耦合交付
     prompt: 使用 $frontend-pr-gate 重构该组件，严格控制新增代码嵌套不超过 3 层、补齐异步错误边界，并在提 PR 前通过全部 L1 硬检与全量单测差集。
@@ -56,3 +56,13 @@ prompt_examples:
 - 副作用与嵌套静态扫描面向 JS/TS/React，非全量 AST 编译分析。
 - 全量单测差集需先在基线分支生成一次 JSON 报告作对照。
 - 跨浏览器暗色/弱网渲染仍需结合本地构建与浏览器实测验证。
+
+## 更新说明
+
+### v0.2.0（2026-12-21）
+- **L1 门禁脚本升级**：`run_pr_gate.py` 新增 `G6_LAZY_IMPORT_AFTER_SIDE_EFFECT`（拦截链上授权/签名后再动态 `import()` SDK）、`G7_I18N_FALLBACK_RACE`（检测缺少请求代次校验的 i18n 异步回退覆盖）、`--run-repo-checks`（自动执行仓库 `package.json` 中 `check:*` 脚本，禁止缺 CLI 静默跳过），并收紧 `G3_LAZY_NO_ERROR_BOUNDARY` 强制布局非核心组件配局部错误边界；`diff_full_tests.py` 支持 Vitest 自动识别、`--reuse-head` 与 git worktree 路径归一化。
+- **L0/L2 规范补齐**：`l0-coding-standards.md` 与 `l2-red-team-checklist.md`（精炼至 9 条）补充替换底层核心库边界等价单测、懒加载 Provider/弹窗隐式副作用盘点，以及浏览器 503/慢网超时故障注入要求。
+- **结构化错题本扩容（13 → 21 条）**：新增 `PM-014` 至 `PM-021` 案例卡片，覆盖 CDN 404 immutable 缓存投毒、`React.lazy` 假重试、手写 JSON-RPC Gas 零值/批量语义漂移、授权后加载 SDK、侧栏非核心组件 503 冲垮交易页、冷启延迟钱包遗漏隐式功能、i18n 异步回退竞态与 `check:i18n` 回归、以及 barrel 绕过破坏 `vi.mock` 与 Rollup `manualChunks` 陷阱。
+
+### v0.1.0（2026-12-18）
+- 初始版本：内置 L0–L3 四层门禁体系、`run_pr_gate.py`/`diff_full_tests.py`/`match_postmortems.py`/`add_postmortem.py` 脚本与 `PM-001`–`PM-013` 错题卡片。

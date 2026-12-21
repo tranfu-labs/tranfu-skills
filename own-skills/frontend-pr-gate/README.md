@@ -17,7 +17,7 @@ A 4-layer low-defect frontend delivery & progressive postmortem gate system that
 
 1. **L0 Shift-Left Coding Standards (`references/l0-coding-standards.md`)**: Enforces control-flow nesting <= 3 via early-return guard clauses, pure helpers free of top-level side effects, explicit async boundaries (`ErrorBoundary` + `.catch()` + timer cleanup), and small atomic PRs (<= 15 code files).
 2. **L1 Deterministic Hard-Gate Scripts (`scripts/run_pr_gate.py`, `scripts/diff_full_tests.py`)**: Scans `git diff` locally for deep added nesting, bare `React.lazy`, unguarded dynamic `import()`, uncleaned `setTimeout`, transitive top-level side effects on deleted imports (e.g. `axios.defaults`, `interceptors`, `setDefault`), leftover replaced assets (`.png`/`.gif` after `.webp` migration), and diffs the **full** test suite against `origin/main` (`new_failures == 0`).
-3. **L2 O(1)-Token Progressive Postmortem Recall (`scripts/match_postmortems.py` + `postmortems/index.json`)**: Scores `git diff` or pre-coding keywords against a lightweight JSON index and returns only Top-K matching case cards so context cost stays flat even with 500+ postmortems, paired with a lean 8-item red-team checklist (`references/l2-red-team-checklist.md`).
+3. **L2 O(1)-Token Progressive Postmortem Recall (`scripts/match_postmortems.py` + `postmortems/index.json`)**: Scores `git diff` or pre-coding keywords against a lightweight JSON index and returns only Top-K matching case cards so context cost stays flat even with 500+ postmortems, paired with a lean 9-item red-team checklist (`references/l2-red-team-checklist.md`).
 4. **L3 Bug-Evolution Flywheel (`scripts/add_postmortem.py`)**: Compiles new bugs into L1 checks/unit guardrails first, then registers concise structured cards into `postmortems/cases/` without bloating `SKILL.md`.
 
 ## 同类 Skill 对比
@@ -56,3 +56,13 @@ A 4-layer low-defect frontend delivery & progressive postmortem gate system that
 - 副作用与嵌套静态扫描面向 JS/TS/React，非全量 AST 编译分析。
 - 全量单测差集需先在基线分支生成一次 JSON 报告作对照。
 - 跨浏览器暗色/弱网渲染仍需结合本地构建与浏览器实测验证。
+
+## Changelog
+
+### v0.2.0 (2026-12-21)
+- **L1 gate upgrades**: Added `G6_LAZY_IMPORT_AFTER_SIDE_EFFECT` (blocks dynamic `await import()` placed after on-chain approve/sign callbacks), `G7_I18N_FALLBACK_RACE` (flags unguarded `i18n.changeLanguage()` in fallback paths), and `--run-repo-checks` (auto-runs repo `package.json` `check:*` scripts without silently skipping missing CLIs); tightened `G3_LAZY_NO_ERROR_BOUNDARY` to require local boundaries on layout chrome widgets; added Vitest auto-detection, `--reuse-head`, and git worktree path normalization to `diff_full_tests.py`.
+- **L0/L2 discipline**: Updated `l0-coding-standards.md`, `SKILL.md`, and `l2-red-team-checklist.md` (9 items) to require old/new boundary parity tests when replacing core libraries, implicit side-effect audits before lazy-loading providers/modals, and 503/slow-network fault injection in browser verification.
+- **Postmortem catalog expanded (13 → 21 cases)**: Added `PM-014` through `PM-021` covering CDN 404 immutable cache poisoning, `React.lazy` rejected-promise fake retry, hand-rolled JSON-RPC Gas zero-value/batch parity drift, SDK lazy load after approvals, non-core sidebar 503 crashing trading pages, deferred wallet/modal lifecycle regressions, i18n async fallback overwrite races, and barrel-bypass `vi.mock` / Rollup `manualChunks` pitfalls.
+
+### v0.1.0 (2026-12-18)
+- Initial release with L0–L3 gate architecture, deterministic Python scripts, and `PM-001`–`PM-013` postmortem cards.
