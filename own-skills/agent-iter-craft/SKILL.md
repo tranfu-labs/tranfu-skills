@@ -118,20 +118,12 @@ origin: own
      - **新样本涨、旧样本退** → `adjust`，不覆盖全局 `best_ckpt`，定位冲突边界或按场景轻分叉；
      - **核心改善且无退步** → `keep`，晋升为新 `best_ckpt`（若 `gate_verdict` 仍为 `FAIL` 或存在硬伤，须明确标示继续迭代，**严禁宣布达标停机**）；
      - **连续 5 轮无有效提升（按开局约定）** → **强制停下做 1 次「深度反思」**（先审计数据底座与评测标尺，再反思底层假设/信息维度/架构，或引入新外部案例与更严指标破局）；**深度反思后再连续 5 轮仍无有效提升**，或达到 **50 轮安全上限**，才触发早停。
-7. **🪶 轻量 `flash`「看板记账与翻译官」Subagent（主 Agent 不亲自维护看板）**：
-   - **铁律：不要让主 Agent 亲自维护看板文案与 `dialogue[]`！**
-   - 每轮结束（或 Pre-V0 探索结束）由主 Agent 派发 **1 个轻量的 `flash`「看板记账与翻译官」Subagent**，直接读取本轮产物、`review.json` 与各子 Agent 返回内容，统一完成 3 件事：
-     1. 更新 `ledger.json`（补齐业务老板/外行 10 秒听懂的大白话 `design_summary`、`change_plain`、`segment_titles` 及客观指标与诚实反思，禁止代码名与英文黑话）；
-     2. 更新 `rounds/<r>/meta.json`（或 `exploration.json`）中的 `production_agents[]`（或 `scouts[]`）精简摘要与 `dialogue[]` 对话要点；
-     3. 运行 `render_dashboard.py` 刷新看板并确认 `DOM_VERIFY_OK`。
-8. **从 Pre-V0 起步，每里程碑原地刷新同一份带 DOM 自检的统一 HTML 看板**：
+7. **`flash` 看板记账官与原地刷新（主 Agent 不亲自维护看板）**：
    ```bash
    python3 ~/.agents/skills/agent-iter-craft/scripts/render_dashboard.py --dir <exp-dir>
    ```
-   - **首次渲染时机（Pre-V0 实时开屏）**：开局对齐/探索完成后，由上述 `flash`「看板记账与翻译官」写入初始 `ledger.json`（`rounds: []` + `best_checkpoint: "V0"` + `patience_counter: 0` + `phase: "exploring"` + `pre_v0_personas` + `exploration` / `exploration.json`，含 `scouts[]` 精简标签与 `dialogue[]`）并立刻渲染贴出链接，不必等到 V0 跑完。每轮结束同样交由 `flash` 记账员补齐大白话摘要、`production_agents[]` 与 `evidence_images` 并原地刷新。
-   - **存放路径铁律（防被当成普通文件无法直接预览）**：`<exp-dir>` 与 `dashboard.html` **严禁放进 `scratch/` 临时目录**（如 `brain/<cid>/scratch/...`），必须直接放在会话的 **Artifact 根目录**下（如 `brain/<cid>/<project>-iter/dashboard.html`），或通过带 `ArtifactMetadata` 的原生写文件工具输出，确保用户点击链接即可直接以 HTML 看板预览打开。
-   - 同一份 `dashboard.html`（由 `scripts/render_dashboard.py` + `scripts/dashboard_assets/` 拼装为 100% 离线单文件）以 **「顶部全链路 Agent 协作拓扑 SVG + 正下方全宽内联主舞台（`#topo-stage`）」** 为第一主导航：点击任意探索/制作/盲审圆形 Agent 或 `📄` 产物胶囊，SVG 保持完整可见并高亮选中环，正下方全宽舞台无缝切换为对话还原、评委聚焦或宽幅 Markdown/HTML/JSON 阅读器（零侧边抽屉遮挡），一键 `← 返回本轮总览` 即可回到本轮双线留存曲线、统一盲审矩阵、现场截图画廊与归因；下方承接 **50 轮可扩展演进曲线与诚实账本** 及可选跨界专家研讨会；直接指向单轮目录也能独立渲染。
-   - 内置**容错拆包**与 **Node.js DOM 渲染自检**（真实校验容器存在性、拓扑节点/产物切换舞台、切轮/筛选交互、防空壳与模板 `undefined`/`NaN` 泄漏）；Pre-V0 建档及每轮完成即原地刷新并提供可访问链接（`--open` 或本地静态服务）。
+   - **分工与时机**：Pre-V0 探索收敛后（`rounds: []`, `phase: "exploring"`）及每轮盲审完成后，均由主 Agent 派 **1 个轻量 `flash` Subagent** 读取本轮产物/`review.json`/子 Agent 摘要，负责更新 `ledger.json`（大白话 `design_summary`、`change_plain`、`segment_titles`）、`meta.json`（`production_agents`、`evidence_images`）并执行上方命令直到 `DOM_VERIFY_OK`。
+   - **存放路径铁律**：`<exp-dir>` 与 `dashboard.html` **严禁放进 `scratch/` 临时目录**，必须放在会话 Artifact 根目录（如 `brain/<cid>/<project>-iter/dashboard.html`），确保点击即可直接预览。
 
 ---
 
