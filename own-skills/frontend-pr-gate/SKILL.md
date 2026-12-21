@@ -7,9 +7,9 @@ description: >-
   L1 确定性硬检脚本（全量测试差集 vs origin/main、删 import 传递副作用扫描、替换资产残留扫描、异步容错/嵌套扫描）、
   L2 渐进式按需错题本召回（O(1) Token 匹配，不整本塞上下文）与精炼红队审查、以及 L3 错题进化飞轮。
   Use when 准备编写、重构、优化或提交前端 PR，或用户要求“做好代码规范防嵌套”“用错题本/门禁排查 PR 避免遗漏 Bug”“把新 Bug 沉淀进错题本”时触发。
-version: 0.1.0
+version: 0.2.0
 author: 06666666
-updated_at: 2026-12-18
+updated_at: 2026-12-21
 origin: own
 ---
 
@@ -38,12 +38,12 @@ origin: own
    - **小粒度原子 PR**：单 PR 只做 1 个清晰目标（建议非测试代码文件 ≤ 15 个）。
 
 ### Step 1 · 改完代码后，先跑 L1 确定性硬门禁（必做，零上下文浪费）
-1. **运行静态硬检 + 自动错题本匹配**：
+1. **运行静态硬检 + 仓库自检 + 自动错题本匹配**：
    ```bash
-   python3 scripts/run_pr_gate.py --repo <repo-path> --base origin/main --head HEAD
+   python3 scripts/run_pr_gate.py --repo <repo-path> --base origin/main --head HEAD --run-repo-checks
    ```
-   - 出现 `[ERROR]`（`G3_LAZY_NO_ERROR_BOUNDARY` / `G3_DYNAMIC_IMPORT_NO_CATCH` / `G5_REPLACED_ASSET_RESIDUAL`）→ **直接熔断修复，不进入主观审查**。
-   - 出现 `[WARN]`（尤其 `G4_DELETED_IMPORT_SIDE_EFFECT` 删 import 传递副作用、`G2_NESTING_DEPTH` 深嵌套、`G3_SETTIMEOUT_NO_CLEANUP`）→ 逐条核实并消除隐患。
+   - 出现 `[ERROR]`（`G3_LAZY_NO_ERROR_BOUNDARY` / `G3_DYNAMIC_IMPORT_NO_CATCH` / `G5_REPLACED_ASSET_RESIDUAL` / `G6_LAZY_IMPORT_AFTER_SIDE_EFFECT` / `G8_REPO_CHECK_FAILED`）→ **直接熔断修复，不进入主观审查**。
+   - 出现 `[WARN]`（尤其 `G4_DELETED_IMPORT_SIDE_EFFECT` 删 import 传递副作用、`G2_NESTING_DEPTH` 深嵌套、`G3_SETTIMEOUT_NO_CLEANUP`、`G7_I18N_FALLBACK_RACE`）→ 逐条核实并消除隐患。
    - 查看脚本输出的 **Matched Historical Postmortems（Top-K）**，按需只读命中的 1–3 篇案例卡片确认无复犯。
 
 2. **运行全量单测差集门禁（严禁只跑自选子集）**：
@@ -56,12 +56,12 @@ origin: own
      ```
    - **硬标准**：`new_failures == []`（允许仓库历史存量失败，但本 PR 新增失败套件必须为 **0**）。
 
-3. **真实构建与多态运行时核验**：
-   - 跑生产构建，检查产物中无替换残留（如 `build/static/media/` 无旧 `.png`）、核对 chunk 数量与缓存分层。
-   - 在真实浏览器覆盖 **亮色 + 暗色 + 移动端 + 非默认语言 + 核心交互/404 路由**，确认 0 控制台异常、0 本地 404。
+3. **真实构建、仓库自检与故障注入核验**：
+   - 必须跑通仓库 `package.json` 自有 `check:*` 脚本（如 `check:i18n`），缺工具直接报阻断，严禁静默跳过；生产构建核对无旧资产残留与 chunk 缓存分层。
+   - 真实浏览器覆盖 **亮色 + 暗色 + 移动端 + 非默认语言 + 核心交互/404**，0 报错/0 本地 404；凡新增非核心 `lazy()` 分片须做 **503 故障注入**，凡延迟加载 Provider 须做 **慢网超时验证**。
 
 ### Step 2 · L2 精炼红队审查（仅在 L1 全绿后触发）
-- 读取 [`references/l2-red-team-checklist.md`](references/l2-red-team-checklist.md)（仅 8 条高密度人工/AI 必查项）。
+- 读取 [`references/l2-red-team-checklist.md`](references/l2-red-team-checklist.md)（仅 9 条高密度人工/AI 必查项）。
 - 涉及中高风险改动或用户要求深度把关时，可配合 `agent-iter-craft` 发起独立无状态红队盲审，把 L1 报告 + 命中的 Top-K 错题卡片一并喂给评审官，避免重复踩坑。
 
 ### Step 3 · L3 错题进化飞轮（每次外部审计/线上新发现 Bug 必执行）
