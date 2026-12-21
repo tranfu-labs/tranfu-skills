@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>__TITLE__ · Iter Craft 看板</title>
+<style>
+__CSS__
+</style>
+</head>
+<body>
+__BODY__
+
+<!-- Evidence Gallery Lightbox Modal -->
+<div class="lightbox-backdrop" id="lightbox-modal" data-action="close-lightbox-bg">
+  <div class="lightbox-box">
+    <div class="lightbox-head">
+      <div id="lb-title" style="font-weight:650;font-size:13.5px">视觉证据</div>
+      <div style="display:flex;gap:6px;align-items:center">
+        <button type="button" class="ctrl-btn" id="lb-sbs-btn" style="display:none" data-action="toggle-lb-sbs">并排对照</button>
+        <button type="button" class="ctrl-btn" data-action="step-lb" data-delta="-1">◀ 上一张</button>
+        <button type="button" class="ctrl-btn" data-action="step-lb" data-delta="1">下一张 ▶</button>
+        <button type="button" class="ctrl-btn" data-action="close-lightbox">✕</button>
+      </div>
+    </div>
+    <div class="lightbox-body" id="lb-body"></div>
+  </div>
+</div>
+
+<script>
+const WS = __PAYLOAD_JSON__;
+__JS__
+</script>
+</body>
+</html>
