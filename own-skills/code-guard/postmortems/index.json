@@ -1,0 +1,899 @@
+{
+  "version": "2.0.0",
+  "description": "Progressive-disclosure postmortem index with orthogonal scope/stack_tags/status/cluster metadata. Query via scripts/match_postmortems.py; never bulk-load all case docs into context.",
+  "severity_policy": "Index severity is the authoritative calibrated cross-project risk level; historical case markdown headers preserve original incident severity verbatim (entries marked severity_calibrated=true).",
+  "cases": [
+    {
+      "id": "PM-001-deleted-import-side-effect",
+      "domain": "side-effects",
+      "severity": "P0",
+      "scope": "universal",
+      "stack_tags": [],
+      "status": "active",
+      "cluster": "deleted-import-side-effect",
+      "one_liner": "Removing an apparently unused static import can drop transitive top-level side effects (e.g. axios.defaults.timeout & interceptors) that other pages implicitly rely on.",
+      "file_globs": [
+        "src/request/index.*",
+        "src/utils/index.*",
+        "src/main.*",
+        "src/index.*"
+      ],
+      "diff_patterns": [
+        "^-\\s*import\\s+.*(request|utils|axios|moment|polyfill)"
+      ],
+      "keywords": [
+        "axios",
+        "timeout",
+        "interceptor",
+        "barrel",
+        "side-effect",
+        "remove import",
+        "解耦"
+      ],
+      "l1_check": "partial: run_pr_gate.py:G4_DELETED_IMPORT_SIDE_EFFECT (WARN)",
+      "doc": "cases/side-effects/PM-001-deleted-import-side-effect.md",
+      "created_at": "2026-12-21"
+    },
+    {
+      "id": "PM-002-lazy-without-error-boundary",
+      "domain": "async-resilience",
+      "severity": "P0",
+      "scope": "stack",
+      "stack_tags": [
+        "react"
+      ],
+      "status": "compiled_to_l1",
+      "cluster": "lazy-error-boundary",
+      "one_liner": "Wrapping React.lazy() in Suspense without an ErrorBoundary crashes the entire app to white-screen on rolling-deploy ChunkLoadError; lazy routes inside a shell also need a local Suspense around Outlet.",
+      "file_globs": [
+        "src/router/*",
+        "src/routes/*"
+      ],
+      "diff_patterns": [
+        "^\\+.*\\blazy\\s*\\("
+      ],
+      "keywords": [
+        "React.lazy",
+        "Suspense",
+        "ErrorBoundary",
+        "ChunkLoadError",
+        "Outlet",
+        "白屏"
+      ],
+      "l1_check": "run_pr_gate.py:G3_LAZY_NO_ERROR_BOUNDARY",
+      "doc": "cases/async-resilience/PM-002-lazy-without-error-boundary.md",
+      "created_at": "2026-12-21"
+    },
+    {
+      "id": "PM-003-dynamic-import-no-catch-fallback",
+      "domain": "async-resilience",
+      "severity": "P0",
+      "scope": "universal",
+      "stack_tags": [],
+      "status": "compiled_to_l1",
+      "cluster": "dynamic-import-catch",
+      "one_liner": "Dynamic import() for UI actions (e.g. mobile drawer animation) or hover preloads without .catch() causes unhandled promise rejections and permanently freezes UI controls on flaky networks.",
+      "file_globs": [
+        "src/router/*",
+        "src/routes/*"
+      ],
+      "diff_patterns": [
+        "^\\+.*\\bimport\\s*\\("
+      ],
+      "keywords": [
+        "dynamic import",
+        "gsap",
+        "preload",
+        "onMouseEnter",
+        "drawer",
+        "移动端菜单"
+      ],
+      "l1_check": "run_pr_gate.py:G3_DYNAMIC_IMPORT_NO_CATCH",
+      "doc": "cases/async-resilience/PM-003-dynamic-import-no-catch-fallback.md",
+      "created_at": "2026-12-21"
+    },
+    {
+      "id": "PM-004-entry-bootstrap-loading-lockup",
+      "domain": "async-resilience",
+      "severity": "P0",
+      "scope": "universal",
+      "stack_tags": [],
+      "status": "compiled_to_l1",
+      "cluster": "dynamic-import-catch",
+      "one_liner": "Entrypoint dynamic import() without .catch() leaves users permanently trapped behind a full-screen #initial-page-loading splash on ChunkLoadError.",
+      "file_globs": [
+        "src/index.*",
+        "src/main.*",
+        "index.html",
+        "public/index.html"
+      ],
+      "diff_patterns": [
+        "^\\+.*import\\s*\\(\\s*['\"]\\./(application|app|bootstrap)['\"]"
+      ],
+      "keywords": [
+        "bootstrap",
+        "initial-page-loading",
+        "ChunkLoadError",
+        "sessionStorage reload",
+        "splash"
+      ],
+      "l1_check": "run_pr_gate.py:G3_DYNAMIC_IMPORT_NO_CATCH",
+      "doc": "cases/async-resilience/PM-004-entry-bootstrap-loading-lockup.md",
+      "created_at": "2026-12-21"
+    },
+    {
+      "id": "PM-005-reload-timer-race-unmount",
+      "domain": "async-resilience",
+      "severity": "P1",
+      "scope": "universal",
+      "stack_tags": [],
+      "status": "active",
+      "cluster": "timer-cleanup",
+      "one_liner": "Using bare setTimeout in async click handlers without ref-based clearTimeout, unmount cleanup, try/catch, and local @keyframes causes rapid-click stop races, post-unmount setState, and fragile animations.",
+      "file_globs": [
+        "src/components/**/*Reload*",
+        "src/components/**/*Refresh*"
+      ],
+      "diff_patterns": [
+        "^\\+.*setTimeout\\s*\\(",
+        "^\\+.*animation:.*rotate"
+      ],
+      "keywords": [
+        "setTimeout",
+        "clearTimeout",
+        "keyframes",
+        "framer-motion",
+        "刷新动画"
+      ],
+      "l1_check": "partial: run_pr_gate.py:G3_SETTIMEOUT_NO_CLEANUP (bare/missing clearTimeout); React unmount cleanup, try/catch & @keyframes animation stay active in L2",
+      "doc": "cases/async-resilience/PM-005-reload-timer-race-unmount.md",
+      "created_at": "2026-12-21"
+    },
+    {
+      "id": "PM-006-i18n-case-mismatch-and-init-immediate",
+      "domain": "i18n-routing",
+      "severity": "P1",
+      "severity_calibrated": true,
+      "scope": "universal",
+      "stack_tags": [],
+      "status": "active",
+      "cluster": "i18n-init-contract",
+      "one_liner": "Async i18next init without initImmediate:false leaves i18n.language undefined on import; using mixed-case (zh-CN) when routes/components check lowercase (zh-cn) triggers first-frame mismatches and double renders.",
+      "file_globs": [
+        "src/i18n/*",
+        "src/i18n/**/*",
+        "src/locales/*"
+      ],
+      "diff_patterns": [
+        "i18n\\.init\\(",
+        "initImmediate",
+        "fallbackLng"
+      ],
+      "keywords": [
+        "i18n",
+        "i18next",
+        "initImmediate",
+        "zh-CN",
+        "zh-cn",
+        "fallbackLng",
+        "double render",
+        "大小写"
+      ],
+      "l1_check": "i18n unit test asserting lowercase i18n.language synchronously on import",
+      "doc": "cases/i18n-routing/PM-006-i18n-case-mismatch-and-init-immediate.md",
+      "created_at": "2026-12-21"
+    },
+    {
+      "id": "PM-007-i18n-warm-cache-raw-key-race",
+      "domain": "i18n-routing",
+      "severity": "P1",
+      "severity_calibrated": true,
+      "scope": "universal",
+      "stack_tags": [],
+      "status": "active",
+      "cluster": "i18n-async-race",
+      "one_liner": "Fire-and-forget locale preloading alongside app bootstrap import() flashes raw i18n keys under warm-cache or slow-network conditions; await Promise.allSettled before mounting.",
+      "file_globs": [
+        "src/i18n/*",
+        "src/index.*",
+        "src/main.*"
+      ],
+      "diff_patterns": [
+        "preloadInitialLocale",
+        "mountApplication",
+        "DynamicLocaleBackend"
+      ],
+      "keywords": [
+        "i18n",
+        "preloadInitialLocale",
+        "raw key",
+        "Promise.allSettled",
+        "warm cache",
+        "闪键"
+      ],
+      "l1_check": "Warm-cache slow-network race unit/browser probe",
+      "doc": "cases/i18n-routing/PM-007-i18n-warm-cache-raw-key-race.md",
+      "created_at": "2026-12-21"
+    },
+    {
+      "id": "PM-008-locale-url-fallback-404",
+      "domain": "i18n-routing",
+      "severity": "P2",
+      "severity_calibrated": true,
+      "scope": "universal",
+      "stack_tags": [],
+      "status": "active",
+      "cluster": "i18n-routing-fallback",
+      "one_liner": "Falling back to an invalid locale prefix like '/en' instead of a canonical route locale ('en-us') causes localized links to hit language guards and redirect to 404.",
+      "file_globs": [
+        "src/config/*",
+        "src/router/*",
+        "src/routes/*"
+      ],
+      "diff_patterns": [
+        "\\{\\{lang\\}\\}",
+        "localizedUrl",
+        "i18n_langs"
+      ],
+      "keywords": [
+        "locale",
+        "en-us",
+        "localizedUrl",
+        "language guard",
+        "路由重定向"
+      ],
+      "l1_check": "Unit test asserting empty/mixed-case/invalid locales normalize to valid route locales",
+      "doc": "cases/i18n-routing/PM-008-locale-url-fallback-404.md",
+      "created_at": "2026-12-21"
+    },
+    {
+      "id": "PM-009-splitchunks-maxsize-and-vendor-coupling",
+      "domain": "build-cache-assets",
+      "severity": "P1",
+      "scope": "stack",
+      "stack_tags": [
+        "webpack"
+      ],
+      "status": "active",
+      "cluster": "webpack-splitchunks",
+      "one_liner": "Webpack splitChunks maxSize:500000 shatters apps into 26-41 shards, while setting vendors minChunks:2 welds node_modules to src/ app code and busts 90% of returning-user cache on every deploy.",
+      "file_globs": [
+        "config-overrides.*",
+        "webpack.config.*"
+      ],
+      "diff_patterns": [
+        "splitChunks",
+        "maxSize",
+        "cacheGroups"
+      ],
+      "keywords": [
+        "webpack",
+        "splitChunks",
+        "maxSize",
+        "vendors",
+        "minChunks",
+        "cacheGroups",
+        "碎包"
+      ],
+      "l1_check": "Build audit verifying boot chunk count, pure src/ chunk size, and vendor separation",
+      "doc": "cases/build-cache-assets/PM-009-splitchunks-maxsize-and-vendor-coupling.md",
+      "created_at": "2026-12-21"
+    },
+    {
+      "id": "PM-010-asset-replacement-residual-duplicate",
+      "domain": "build-cache-assets",
+      "severity": "P1",
+      "scope": "universal",
+      "stack_tags": [],
+      "status": "compiled_to_l1",
+      "cluster": "asset-residual",
+      "one_liner": "Replacing .png/.gif assets with .webp in main styles while missing a fallback/dark-mode selector causes duplicate downloads of both the old .png and new .webp.",
+      "file_globs": [
+        "src/**/*.less",
+        "src/**/*.css",
+        "index.html",
+        "public/index.html"
+      ],
+      "diff_patterns": [
+        "\\.webp",
+        "dark/bg"
+      ],
+      "keywords": [
+        "webp",
+        "dark mode",
+        "duplicate image",
+        "background",
+        "暗色模式",
+        "重复加载"
+      ],
+      "l1_check": "run_pr_gate.py:G5_REPLACED_ASSET_RESIDUAL",
+      "doc": "cases/build-cache-assets/PM-010-asset-replacement-residual-duplicate.md",
+      "created_at": "2026-12-21"
+    },
+    {
+      "id": "PM-011-font-weight-range-and-webp-fallback",
+      "domain": "build-cache-assets",
+      "severity": "P2",
+      "severity_calibrated": true,
+      "scope": "universal",
+      "stack_tags": [],
+      "status": "active",
+      "cluster": "asset-compat-fallback",
+      "one_liner": "Replacing remote .ttf fonts with local() without covering all legacy CSS aliases/weight ranges breaks typography on Win/Linux; bare animated WebP without <picture> fallback or with decoding='async' risks legacy broken icons and first-frame flicker.",
+      "file_globs": [
+        "index.html",
+        "public/index.html",
+        "src/**/*font*.css",
+        "src/**/*font*.less",
+        "src/**/global*.css",
+        "src/**/global*.less"
+      ],
+      "diff_patterns": [
+        "@font-face",
+        "decoding=",
+        "loading.*\\.webp"
+      ],
+      "keywords": [
+        "font-face",
+        "PingFang",
+        "font-weight",
+        "picture",
+        "decoding",
+        "Safari",
+        "webp"
+      ],
+      "l1_check": "Boundary test asserting font-weight range, font aliases, <picture> WebP-first, no decoding='async'",
+      "doc": "cases/build-cache-assets/PM-011-font-weight-range-and-webp-fallback.md",
+      "created_at": "2026-12-21"
+    },
+    {
+      "id": "PM-012-selective-testing-hides-ast-and-alias-breaks",
+      "domain": "testing",
+      "severity": "P1",
+      "severity_calibrated": true,
+      "scope": "universal",
+      "stack_tags": [],
+      "status": "active",
+      "cluster": "full-suite-testing",
+      "one_liner": "Running only hand-picked test suites misses breakage in AST-based source tests and path-alias (@/) resolution; always diff the FULL test suite against the base branch.",
+      "file_globs": [
+        "jest.config.*",
+        "vitest.config.*",
+        "tsconfig*.json"
+      ],
+      "diff_patterns": [
+        "^\\+.*from\\s+['\"]@/",
+        "moduleNameMapper"
+      ],
+      "keywords": [
+        "jest",
+        "vitest",
+        "moduleNameMapper",
+        "path-alias",
+        "re-export",
+        "AST",
+        "全量测试"
+      ],
+      "l1_check": "diff_full_tests.py --generate-base (assert new_failures == [] and new_assertion_failures == [])",
+      "doc": "cases/testing/PM-012-selective-testing-hides-ast-and-alias-breaks.md",
+      "created_at": "2026-12-21"
+    },
+    {
+      "id": "PM-013-hardcoded-dep-copy-drift",
+      "domain": "testing",
+      "severity": "P2",
+      "severity_calibrated": true,
+      "scope": "universal",
+      "stack_tags": [],
+      "status": "active",
+      "cluster": "dep-copy-contract",
+      "one_liner": "Copying static config out of a heavy third-party package to avoid boot-time import causes silent drift when the package upgrades unless guarded by a contract-alignment unit test.",
+      "file_globs": [
+        "src/config/*"
+      ],
+      "diff_patterns": [
+        "DEFAULT_.*CONFIG|DEFAULT_.*OPTIONS",
+        "contract.*align"
+      ],
+      "keywords": [
+        "contract test",
+        "config drift",
+        "dep copy",
+        "upstream export",
+        "复制配置"
+      ],
+      "l1_check": "Contract unit test comparing local static config copy against upstream package export",
+      "doc": "cases/testing/PM-013-hardcoded-dep-copy-drift.md",
+      "created_at": "2026-12-21"
+    },
+    {
+      "id": "PM-014-cdn-404-immutable-cache-poisoning",
+      "domain": "build-cache-assets",
+      "severity": "P0",
+      "scope": "universal",
+      "stack_tags": [],
+      "status": "active",
+      "cluster": "cdn-cache-poisoning",
+      "one_liner": "CDN/Cloudflare Cache Rules with edge_ttl override_origin (missing status_code_ttl) or Response Header immutable rules without http.response.code==200 permanently poison-cache transient deploy-cutover 404s for 1 year.",
+      "file_globs": [
+        "public/_headers",
+        "_headers",
+        "vercel.json",
+        "netlify.toml",
+        "scripts/*cf*"
+      ],
+      "diff_patterns": [
+        "override_origin",
+        "status_code_ttl",
+        "immutable",
+        "Cache-Control"
+      ],
+      "keywords": [
+        "cloudflare",
+        "CDN",
+        "immutable",
+        "cache poisoning",
+        "status_code_ttl",
+        "ChunkLoadError",
+        "发版打不开"
+      ],
+      "l1_check": "Live double-HEAD probe on nonexistent chunk asserting 404 + no-store + cf-cache-status != HIT",
+      "doc": "cases/build-cache-assets/PM-014-cdn-404-immutable-cache-poisoning.md",
+      "created_at": "2026-12-21"
+    },
+    {
+      "id": "PM-015-react-lazy-rejected-cache-fake-retry",
+      "domain": "async-resilience",
+      "severity": "P0",
+      "scope": "stack",
+      "stack_tags": [
+        "react"
+      ],
+      "status": "active",
+      "cluster": "lazy-retry",
+      "one_liner": "React.lazy permanently caches rejected promises so ErrorBoundary Retry with setState({hasError:false}) never re-fetches chunks; use lazyRetry + ChunkRetryContext and distinguish chunk errors from ordinary JS crashes.",
+      "file_globs": [
+        "src/components/*ErrorBoundary*",
+        "src/components/**/*ErrorBoundary*",
+        "src/router/*",
+        "src/routes/*"
+      ],
+      "diff_patterns": [
+        "React\\.lazy",
+        "getDerivedStateFromError",
+        "componentDidCatch",
+        "ChunkErrorBoundary",
+        "lazyRetry"
+      ],
+      "keywords": [
+        "React.lazy",
+        "ChunkErrorBoundary",
+        "lazyRetry",
+        "resetKey",
+        "ErrorBoundary",
+        "假重试",
+        "吞错"
+      ],
+      "l1_check": "RTL behavioral test verifying Retry re-invokes dynamic import after ChunkLoadError and non-chunk TypeError reports via onError",
+      "doc": "cases/async-resilience/PM-015-react-lazy-rejected-cache-fake-retry.md",
+      "created_at": "2026-12-21"
+    },
+    {
+      "id": "PM-018-noncore-lazy-widget-crashes-parent-boundary",
+      "domain": "async-resilience",
+      "severity": "P1",
+      "scope": "stack",
+      "stack_tags": [
+        "react"
+      ],
+      "status": "active",
+      "cluster": "lazy-error-boundary",
+      "one_liner": "Lazy-loading a non-core layout widget (e.g. sidebar card) without its own silent local ErrorBoundary lets a 503 bubble to the outer page boundary, reloading and wiping active forms; per-mount useMemo(lazy) also causes 40+ retry storms.",
+      "file_globs": [
+        "src/router/*Layout*",
+        "src/components/*Sider*",
+        "src/components/*Header*"
+      ],
+      "diff_patterns": [
+        "useMemo\\(\\s*\\(\\)\\s*=>\\s*(React\\.)?lazy",
+        "SidebarWidget"
+      ],
+      "keywords": [
+        "Sider",
+        "ErrorBoundary",
+        "non-core",
+        "retry storm",
+        "侧栏卡片"
+      ],
+      "l1_check": "partial: run_pr_gate.py:G3_LAZY_NO_ERROR_BOUNDARY (useMemo/render-body lazy & missing local boundary); isolating non-core lazy widget from an existing outer ErrorBoundary stays active in L2",
+      "doc": "cases/async-resilience/PM-018-noncore-lazy-widget-crashes-parent-boundary.md",
+      "created_at": "2026-12-21"
+    },
+    {
+      "id": "PM-020-i18n-fallback-race-and-hardcoded-audit-regression",
+      "domain": "i18n-routing",
+      "severity": "P1",
+      "scope": "universal",
+      "stack_tags": [],
+      "status": "active",
+      "cluster": "i18n-async-race",
+      "one_liner": "Async i18n fallback loading (en-us) inside catch blocks without re-checking a monotonic languageRequest token overwrites a newer user locale switch (zh-cn -> failed fr-fr -> back to zh-cn -> overwritten by en-us); hardcoded copy also breaks repo check:i18n.",
+      "file_globs": [
+        "src/i18n/*",
+        "src/i18n/**/*",
+        "src/components/ChunkErrorBoundary/*"
+      ],
+      "diff_patterns": [
+        "initLanguageFromRoute",
+        "i18n\\.changeLanguage",
+        "loadLocaleResources"
+      ],
+      "keywords": [
+        "i18n",
+        "changeLanguage",
+        "check:i18n",
+        "languageRequest",
+        "硬编码文案",
+        "异步覆盖"
+      ],
+      "l1_check": "partial: run_pr_gate.py:G7_I18N_FALLBACK_RACE (WARN) + check:i18n + async fallback race unit test",
+      "doc": "cases/i18n-routing/PM-020-i18n-fallback-race-and-hardcoded-audit-regression.md",
+      "created_at": "2026-12-21"
+    },
+    {
+      "id": "PM-021-barrel-bypass-breaks-vi-mock-and-rollup-manualchunks-pitfalls",
+      "domain": "build-cache-assets",
+      "severity": "P1",
+      "scope": "stack",
+      "stack_tags": [
+        "vite"
+      ],
+      "status": "active",
+      "cluster": "vite-manualchunks-barrel",
+      "one_liner": "Bypassing a barrel (@/hooks -> @/hooks/subfile) breaks upstream vi.mock('@/hooks') tests when decoupling the 1 heavy import inside the barrel works cleanly; naive Vite manualChunks sucks lazy SDKs into boot and pinning commonjsHelpers with React causes circular createContext crashes.",
+      "file_globs": [
+        "vite.config.*",
+        "src/hooks/index.*",
+        "public/_headers"
+      ],
+      "diff_patterns": [
+        "manualChunks",
+        "commonjsHelpers",
+        "vi\\.mock\\("
+      ],
+      "keywords": [
+        "vite",
+        "rollup",
+        "manualChunks",
+        "commonjsHelpers",
+        "vi.mock",
+        "barrel",
+        "circular"
+      ],
+      "l1_check": "diff_full_tests.py (Vitest full-suite diff) + static JS chunk cycle check + Rollup getModuleInfo static-reachability guard",
+      "doc": "cases/build-cache-assets/PM-021-barrel-bypass-breaks-vi-mock-and-rollup-manualchunks-pitfalls.md",
+      "created_at": "2026-12-21"
+    },
+    {
+      "id": "PM-022-macos-case-insensitive-file-overwrite",
+      "domain": "testing",
+      "severity": "P1",
+      "severity_calibrated": true,
+      "scope": "universal",
+      "stack_tags": [],
+      "status": "active",
+      "cluster": "fs-case-collision",
+      "one_liner": "On macOS case-insensitive APFS, creating a new module whose lowercase name collides with an existing sibling file silently overwrites the existing file on disk and breaks unrelated consumers; check directory listing before creating files and diff the full test suite.",
+      "file_globs": [],
+      "diff_patterns": [],
+      "keywords": [
+        "macos",
+        "case-insensitive",
+        "APFS",
+        "overwrite",
+        "leaf module",
+        "circular dependency"
+      ],
+      "l1_check": "diff_full_tests.py + production build",
+      "doc": "cases/testing/PM-022-macos-case-insensitive-file-overwrite.md",
+      "created_at": "2026-12-21"
+    },
+    {
+      "id": "PM-023-webpack5-root-entry-prefetch-duplicates-vendor-chunks",
+      "domain": "build-cache-assets",
+      "severity": "P1",
+      "scope": "stack",
+      "stack_tags": [
+        "webpack"
+      ],
+      "status": "active",
+      "cluster": "webpack-chunkgraph",
+      "one_liner": "Prefetching page chunks via dynamic import() from a thin root entry outside the main shell forces Webpack 5 to duplicate large shared vendors into async page chunks; move prefetch under the shell and unify webpackChunkName.",
+      "file_globs": [
+        "src/index.*",
+        "config-overrides.*",
+        "webpack.config.*"
+      ],
+      "diff_patterns": [
+        "webpackChunkName",
+        "webpackPrefetch"
+      ],
+      "keywords": [
+        "webpack",
+        "chunkgraph",
+        "webpackChunkName",
+        "duplicate chunk",
+        "prefetch",
+        "cold boot"
+      ],
+      "l1_check": "Async chunk size audit + cold-boot transfer check",
+      "doc": "cases/build-cache-assets/PM-023-webpack5-root-entry-prefetch-duplicates-vendor-chunks.md",
+      "created_at": "2026-12-21"
+    },
+    {
+      "id": "PM-026-inline-prop-effect-loop-and-shared-seq-loading-wedge",
+      "domain": "state-ui",
+      "severity": "P1",
+      "scope": "stack",
+      "stack_tags": [
+        "react"
+      ],
+      "status": "active",
+      "cluster": "react-effect-seq",
+      "one_liner": "Stabilize inline array props against useEffect loops, track lastNotifiedItemRef separately for controlled onChange zeroing, and decouple active-query loading counters from shared stale-write seqRefs.",
+      "file_globs": [],
+      "diff_patterns": [
+        "SeqRef",
+        "lastNotifiedItemRef",
+        "defaultItems\\s*=\\s*\\["
+      ],
+      "keywords": [
+        "useEffect",
+        "infinite-loop",
+        "seqRef",
+        "loading-wedge",
+        "externalSeqRef",
+        "inline array prop"
+      ],
+      "l1_check": "Full test diff covering effect stability, controlled onChange, and concurrent loading counters",
+      "doc": "cases/state-ui/PM-026-inline-prop-effect-loop-and-shared-seq-loading-wedge.md",
+      "created_at": "2026-12-21"
+    },
+    {
+      "id": "PM-027-i18n-init-silent-resolve-on-all-locales-failure",
+      "domain": "i18n-routing",
+      "severity": "P1",
+      "scope": "stack",
+      "stack_tags": [
+        "react"
+      ],
+      "status": "active",
+      "cluster": "i18n-init-contract",
+      "one_liner": "i18next.init() with a custom backend RESOLVES (never rejects) even when both target and fallback locales return 503; verify hasLoadedAnyLocaleBundle() before mounting App and render a cached-Root Retry/Reload fallback card instead of raw translation keys.",
+      "file_globs": [
+        "src/i18n/**/*.ts",
+        "src/main.tsx"
+      ],
+      "diff_patterns": [
+        "i18nReady",
+        "localeBackend",
+        "hasResourceBundle",
+        "createRoot"
+      ],
+      "keywords": [
+        "i18next",
+        "localeBackend",
+        "hasResourceBundle",
+        "cold-start",
+        "raw-keys",
+        "createRoot",
+        "i18nReady"
+      ],
+      "l1_check": "Unit test for hasLoadedAnyLocaleBundle/retryInitialLocaleBootstrap + all-locales-503 fault injection",
+      "doc": "cases/i18n-routing/PM-027-i18n-init-silent-resolve-on-all-locales-failure.md",
+      "created_at": "2026-12-21"
+    },
+    {
+      "id": "PM-028-tsc-project-references-blindspot-and-silent-noop-time-tests",
+      "domain": "testing",
+      "severity": "P1",
+      "scope": "stack",
+      "stack_tags": [
+        "typescript"
+      ],
+      "status": "active",
+      "cluster": "ts-project-refs-tests",
+      "one_liner": "In repos with tsconfig Project References, bare `tsc --noEmit` exits 0 without checking app code (always run `tsc --noEmit -p <ref_tsconfig>` for each entry in `references[].path`, never combine `-b` with `--noEmit`), and never guard time-based tests with `if (!expired) return;` — use deterministic fake timers.",
+      "file_globs": [
+        "tsconfig*.json",
+        "test/*.test.*",
+        "src/**/*.test.*"
+      ],
+      "diff_patterns": [
+        "if\\s*\\(!.*expired.*\\)\\s*return",
+        "tsc\\s+--noEmit",
+        "ReturnType<typeof setTimeout>"
+      ],
+      "keywords": [
+        "tsc",
+        "tsconfig.app.json",
+        "project-references",
+        "fake-timers",
+        "noop-test",
+        "typecheck"
+      ],
+      "l1_check": "partial: G8_TYPECHECK_FAILED (tsc --noEmit -p <ref>); silent no-op time test stays active in L2",
+      "doc": "cases/testing/PM-028-tsc-project-references-blindspot-and-silent-noop-time-tests.md",
+      "created_at": "2026-12-21"
+    },
+    {
+      "id": "PM-031-optimistic-i18n-nav-and-empty-defer-seo-links",
+      "domain": "i18n-routing",
+      "severity": "P1",
+      "scope": "stack",
+      "stack_tags": [
+        "react"
+      ],
+      "status": "active",
+      "cluster": "i18n-optimistic-nav",
+      "one_liner": "Await async locale chunks before mutating URL/storage on language switch, keep semantic SEO link fallbacks in DeferUntilVisible, and isolate decorative lazy widgets in inline ChunkErrorBoundary.",
+      "file_globs": [
+        "src/i18n/*",
+        "src/router/*",
+        "src/components/AppNav/*"
+      ],
+      "diff_patterns": [
+        "switchLanguageSafely",
+        "DeferUntilVisible",
+        "setStorageLng"
+      ],
+      "keywords": [
+        "switchLanguageSafely",
+        "setStorageLng",
+        "seo-links",
+        "DeferUntilVisible",
+        "split-brain",
+        "ChunkErrorBoundary"
+      ],
+      "l1_check": "Fault-injection locale 503 consistency + SEO link parity + inline ChunkErrorBoundary retry check",
+      "doc": "cases/i18n-routing/PM-031-optimistic-i18n-nav-and-empty-defer-seo-links.md",
+      "created_at": "2026-12-21"
+    },
+    {
+      "id": "PM-032-rollup-min-chunk-size-cross-locale-and-boot-contamination",
+      "domain": "build-cache-assets",
+      "severity": "P0",
+      "scope": "stack",
+      "stack_tags": [
+        "vite"
+      ],
+      "status": "active",
+      "cluster": "chunk-cache",
+      "one_liner": "Setting Rollup experimentalMinChunkSize (e.g. 100_000) merges small per-locale JSONs into entry or unrelated locale chunks, creating cross-locale static imports; isolate each locale explicitly in manualChunks and audit dist/assets/ import graphs for 0 cross-locale static edges.",
+      "file_globs": [
+        "vite.config.ts",
+        "vite.config.js",
+        "src/i18n/index.*"
+      ],
+      "diff_patterns": [
+        "experimentalMinChunkSize",
+        "manualChunks",
+        "feature-locales"
+      ],
+      "keywords": [
+        "rollup",
+        "experimentalMinChunkSize",
+        "manualChunks",
+        "locale",
+        "cross-locale",
+        "dist",
+        "chunk-contamination"
+      ],
+      "l1_check": "Post-build dist/assets/ static ESM graph audit asserting 0 locale leaks in boot entry and 0 non-locale chunks statically importing locale-* chunks",
+      "doc": "cases/build-cache-assets/PM-032-rollup-min-chunk-size-cross-locale-and-boot-contamination.md",
+      "created_at": "2026-12-22"
+    },
+    {
+      "id": "PM-033-react18-render-phase-counter-and-pending-unmount-lazy-race",
+      "domain": "async-resilience",
+      "severity": "P0",
+      "scope": "stack",
+      "stack_tags": [
+        "react"
+      ],
+      "status": "active",
+      "cluster": "lazy-boundary",
+      "one_liner": "Never mutate global/module retry counters during React render or class-field init (React 18 concurrent Suspense discards uncommitted instances and triggers infinite 503 fetch loops); advance generation ONLY in committed lifecycle hooks (componentDidMount-gated unmount, resetKey change, retry/dismiss).",
+      "file_globs": [
+        "src/components/ChunkErrorBoundary/*",
+        "src/router/index.*",
+        "src/App.tsx"
+      ],
+      "diff_patterns": [
+        "nextRetryToken\\+\\+",
+        "createRetryableLazy",
+        "ChunkErrorBoundary",
+        "failedGeneration",
+        "handleDismiss"
+      ],
+      "keywords": [
+        "react18",
+        "suspense",
+        "concurrent",
+        "lazy",
+        "retryableLazy",
+        "503-loop",
+        "pending-unmount",
+        "ErrorBoundary"
+      ],
+      "l1_check": "Chrome CDP 503 hit-count check (<=2 requests) + unit tests for pending-unmount-then-reject and Close-without-refetch",
+      "doc": "cases/async-resilience/PM-033-react18-render-phase-counter-and-pending-unmount-lazy-race.md",
+      "created_at": "2026-12-22"
+    },
+    {
+      "id": "PM-034-restricted-storage-securityerror-and-prototype-route-crash",
+      "domain": "side-effects",
+      "severity": "P0",
+      "scope": "universal",
+      "stack_tags": [],
+      "status": "active",
+      "cluster": "storage-security",
+      "one_liner": "In strict privacy / sandboxed iframe contexts, merely reading the window.sessionStorage or window.localStorage getter throws synchronous SecurityError — always put getter access inside try/catch, pair clear-state locks with try/finally, and guard plain-object route lookup maps with hasOwnProperty.",
+      "file_globs": [
+        "src/router/prefetchRoute.ts",
+        "src/utils/*storage*"
+      ],
+      "diff_patterns": [
+        "window\\.sessionStorage",
+        "window\\.localStorage",
+        "globalThis\\.localStorage",
+        "pauseForClear",
+        "ROUTE_PREFETCHERS\\["
+      ],
+      "keywords": [
+        "SecurityError",
+        "sessionStorage",
+        "localStorage",
+        "try-finally",
+        "sandboxed-iframe",
+        "hasOwnProperty",
+        "prototype-pollution",
+        "prefetchRoute"
+      ],
+      "l1_check": "Unit tests mocking window.sessionStorage/localStorage getters throwing DOMException('SecurityError') + Object.prototype.toString spy on prefetchRoute",
+      "doc": "cases/side-effects/PM-034-restricted-storage-securityerror-and-prototype-route-crash.md",
+      "created_at": "2026-12-22"
+    },
+    {
+      "id": "PM-036-allsettled-total-failure-and-form-item-fragment",
+      "domain": "async-resilience",
+      "severity": "P1",
+      "scope": "stack",
+      "stack_tags": [
+        "react"
+      ],
+      "status": "active",
+      "cluster": "async-init",
+      "one_liner": "启动预加载用 Promise.allSettled 未对全失败抛错会绕过崩溃恢复页；AntD Form.Item name 直接子元素用 Fragment 会触发 cloneElement 告警；并发与阻断单测必须测在途挂起 Promise 与点击提交入口。",
+      "file_globs": [
+        "src/i18n/index.*",
+        "src/components/*FormModal*"
+      ],
+      "diff_patterns": [
+        "Promise\\.allSettled",
+        "Form\\.Item",
+        "createDeferred"
+      ],
+      "keywords": [
+        "allSettled",
+        "Form.Item",
+        "React.Fragment",
+        "mutation test",
+        "cancelled"
+      ],
+      "l1_check": "unit test: all-rejected allSettled throws; real AntD Form zero Fragment warning; deferred in-flight race & submit button block",
+      "doc": "cases/async-resilience/PM-036-allsettled-total-failure-and-form-item-fragment.md",
+      "created_at": "2026-12-22"
+    }
+  ]
+}

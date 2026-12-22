@@ -1,0 +1,6 @@
+interface:
+  display_name: "Code Guard · 全链路代码防错与错题进化守卫"
+  short_description: "面向全栈/多语言扩展架构的代码全链路防错与渐进式错题进化底座：自动探栈分级、零 Token 写中/写后静态硬检、全量用例级单测差集与无冲突协作错题飞轮"
+  default_prompt: "使用 $code-guard 守护本次代码交付：写前自动探栈分级并查 Top-3 历史错题，写中触发高危操作跑 <1s 单文件护栏，写后跑 L1 硬检、全量单测差集与 L2 精炼复核，新坑按 L3 无冲突沉淀。"
+  icon_small: "./assets/icon.svg"
+  icon_large: "./assets/icon.png"

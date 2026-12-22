@@ -1,6 +1,6 @@
 interface:
-  display_name: "Frontend PR Gate · 前端低缺陷门禁与错题本"
-  short_description: "前置浅嵌套解耦规范（L0）、零 Token 静态硬检与全量单测差集（L1）、按需 Top-K 错题召回（L2）与错题进化飞轮（L3）"
+  display_name: "Frontend PR Gate · 前端低缺陷门禁（已弃用，请迁移至 code-guard）"
+  short_description: "[已弃用 / Deprecated：已升级并迁移至 code-guard] 前置浅嵌套解耦规范（L0）、零 Token 静态硬检与全量单测差集（L1）、按需 Top-K 错题召回（L2）与错题进化飞轮（L3）"
   default_prompt: "使用 $frontend-pr-gate 守护本次前端代码交付：写代码前按 L0 规范控制嵌套<=3 并查询相关历史错题，改完先跑 L1 静态硬检与全量单测差集，再结合命中的 Top-K 错题与 L2 清单复核。"
   icon_small: "./assets/icon.svg"
   icon_large: "./assets/icon.png"

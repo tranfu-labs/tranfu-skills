@@ -1,19 +1,25 @@
 ---
 name: frontend-pr-gate
-display_name: Frontend PR Gate
-display_name_zh: 前端低缺陷门禁与错题本
+display_name: Frontend PR Gate (Deprecated)
+display_name_zh: 前端低缺陷门禁与错题本（已弃用，请迁移至 code-guard）
 description: >-
+  [已弃用 / Deprecated：本 Skill 已升级并更名为 code-guard（own-skills/code-guard），新安装与日常使用请迁移至 code-guard，旧仓 .pr-gate/ 错题本可无缝兼容]
   前端低缺陷交付与渐进式错题本门禁系统。涵盖 L0 前置解耦与浅嵌套编码规范（嵌套<=3、早返回、副作用显式化、小粒度 PR）、
   L1 确定性硬检脚本（全量测试差集 vs origin/main、删 import 传递副作用扫描、替换资产残留扫描、异步容错/嵌套扫描）、
   L2 渐进式按需错题本召回（O(1) Token 匹配，不整本塞上下文）与精炼红队审查、以及 L3 错题进化飞轮。
   Use when 准备编写、重构、优化或提交前端 PR，或用户要求“做好代码规范防嵌套”“用错题本/门禁排查 PR 避免遗漏 Bug”“把新 Bug 沉淀进错题本”时触发。
-version: 0.2.0
+version: 0.2.1
 author: 06666666
-updated_at: 2026-12-21
+updated_at: 2026-12-22
 origin: own
 ---
 
-# Frontend PR Gate · 前置规范 + 机器硬检 + 按需错题本
+# Frontend PR Gate · 前置规范 + 机器硬检 + 按需错题本（已弃用）
+
+> [!WARNING]
+> **已弃用 / Deprecated**：本 Skill 已全面升级为 [**`code-guard`**](../code-guard/SKILL.md)（全链路代码防错与错题进化守卫，内置现代前端全栈并支持多语言扩展），原有脚本与历史文件仅做归档兼容，不再新增功能迭代。
+> - **迁移建议**：安装 [`own-skills/code-guard`](../code-guard/SKILL.md) 并卸载旧版 `frontend-pr-gate`。
+> - **平滑兼容**：`code-guard` 自动向下兼容目标仓库已有 `.pr-gate/` 错题目录与配置，无需手工迁移历史记录。
 
 > **设计铁律**：
 > 1. **前置写干净（L0）**：落笔时就控制嵌套 ≤ 3 层、纯函数与副作用解耦、单 PR 聚焦单一目标。
