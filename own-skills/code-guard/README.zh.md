@@ -1,0 +1,85 @@
+---
+description: 面向全栈/多语言扩展架构的代码全链路防错与渐进式错题进化守卫（当前内置现代前端全栈：React / Vue / Next.js / Svelte / Vite / Webpack / Monorepo）。覆盖写前自动探栈分级（PRE/T0/T1/T2）、写中 <1s 单文件护栏、写后工作区感知 L1 硬检与用例级单测差集、O(1) 按需 Top-K 错题召回，以及基于单文件 YAML 元数据的多人无冲突错题协作飞轮。
+prompt_examples:
+  - scene: 写代码前自动探栈定级、查相关历史坑并按浅嵌套规范重构
+    prompt: 使用 $code-guard 先做写前探栈与 Top-3 错题预警，控制新增代码嵌套 <= 3 层、补齐异步错误边界，并在提 PR 前通过全部 L1 硬检与用例级单测差集。
+  - scene: 提交 PR 前对当前工作区或分支做上线级确定性自查
+    prompt: 对当前工作区运行 $code-guard，排查删 import 引发的全局副作用丢失、未隔离懒加载、替换静态资源残留、类型/lint 检查以及全量单测回归。
+  - scene: 将代码审查或线上新坑以无冲突方式沉淀进团队错题本
+    prompt: 使用 $code-guard（L3）的 --id date 模式把这次排查出的问题写入单文件 YAML 元数据错题卡，并执行 --rebuild-index 与 --audit 校验零漂移。
+---
+
+# 全链路代码防错与错题进化守卫（Code Guard）
+
+面向全栈/多语言可扩展架构的 **Pre → Mid → Post → L3 四阶段代码防错与渐进式错题进化底座**（当前内置现代前端全栈：React / Vue / Next.js / Svelte / Vite / Webpack / Monorepo；其他语言栈按需扩展 `references/stacks/` 切片，避免非目标仓库误触发）。
+
+## 核心能力（Pre → Mid → Post → L3）
+
+1. **Pre · 写前自动探栈与分级预警（`scripts/detect_stack.py`）**：写代码前自动探测技术栈、包管理器、Monorepo 子包与客观风险档位（`PRE / T0 / T1 / T2`），按需加载 [`references/core-universal.md`](references/core-universal.md) 与命中规范包，并召回 Top-3 历史错题。
+2. **Mid · `<1s` 写中单文件护栏（`scripts/run_pr_gate.py --mid --file <path>`）**：常规编码静默；仅在删本地静态 `import`、新增懒加载/动态 `import()`/定时器、函数超 50 行或嵌套超 3 层、替换静态图或改敏感入口时快速提示。
+3. **Post · 工作区感知 L1 硬检与用例级单测差集（`scripts/run_pr_gate.py`、`scripts/diff_full_tests.py`）**：默认合并未提交与未追踪改动（干净仓回退 `base...HEAD`）；自动执行 `check:*` / `lint` / `typecheck` / `vue-tsc` / `svelte-check` / `tsc -p <ref>`（缺编译器报降级绝不假绿）；基于临时 `git worktree` 做全量 Vitest/Jest 用例级差集比对；T2 改动配套 8 条 L2 红队清单与三态浏览器验收契约。
+4. **L3 · 单文件元数据无冲突协作与毕业制防臃肿（`scripts/add_postmortem.py`）**：每条错题元数据直接存储在各自 `.md` 顶部 YAML frontmatter 中；多人并行向共享库提 PR 时使用 `--id date` 生成碰撞免疫 ID（`PM-YYYYMMDD-<slug>`），合并前跑 `--rebuild-index` 确定性重建 `index.json` 彻底消除合并冲突；已固化为 `[ERROR]` 级 L1 门禁的错题毕业标 `compiled_to_l1` 移出日常检索；项目私坑写入 `<repo>/.code-guard/postmortems/`（向下兼容 `.pr-gate/`）。
+
+### 团队无冲突贡献错题 PR 流程
+
+```bash
+# 1. 打印标准错题卡模板并填写内容
+python3 <skill>/scripts/add_postmortem.py --print-template > /tmp/pm.md
+
+# 2. 使用碰撞免疫日期 ID 写入单文件元数据（多人并发提 PR 零编号冲突）
+python3 <skill>/scripts/add_postmortem.py \
+  --id date --slug short-kebab-slug \
+  --domain async-resilience --severity P1 \
+  --scope stack --stack-tags react \
+  --one-liner "一句话根因与修复防线" \
+  --keywords kw1 kw2 --body-file /tmp/pm.md
+
+# 3. 从单文件 frontmatter 确定性重建 index.json 并执行体检
+python3 <skill>/scripts/add_postmortem.py --rebuild-index
+python3 <skill>/scripts/add_postmortem.py --audit
+```
+
+## 同类 Skill 对比
+
+> 由 tranfu-publish 起草, 作者签字. 帮助阅读者横向决定要装哪个 / 跳到更合适的同类.
+
+### 公司库内
+- [frontend-pr-gate](../frontend-pr-gate/SKILL.md) — 面向前端的初代 L0–L3 交付门禁; **本 skill 区别**: 升级为可扩展多栈底座，新增探栈分级、写中护栏、单测差集与无冲突错题协作。
+- [ui-guard](../ui-guard/SKILL.md) — 面向已有设计系统与 Storybook 的视觉/UX 截屏防跑偏守护; **本 skill 区别**: 本 skill 聚焦代码结构、异步容错、隐式副作用与用例级单测差集硬门禁，两者互补。
+- [codebase-slim](../codebase-slim/SKILL.md) — 面向存量仓库的架构瘦身与代码删减流程; **本 skill 区别**: 本 skill 面向日常研发全链路防回归，覆盖写前预警、写中快检、写后硬检与错题沉淀。
+
+### 外部世界
+- [ESLint](https://eslint.org/) — 通用 JS/TS 语法与代码风格静态检查器; **本 skill 区别**: 跨文件追踪删 import 传递副作用、用例级单测差集并结合按需错题召回。
+- [Semgrep](https://semgrep.dev/) — 多语言轻量模式匹配静态分析工具; **本 skill 区别**: 融合写前探栈规范、风险分级路由、有界自愈与团队无冲突错题进化闭环。
+
+### 本 skill 独特价值
+- 探栈自动分级，写中快检与写后硬检零 Token 拦截。
+- 按 diff/关键词召回 Top-3，绝不撑爆上下文。
+- 单文件元数据配索引重建，多人并提错题 PR 零冲突。
+
+## 使用技巧
+
+> 由 tranfu-publish 引导起草 (作者答, AI 整合, 作者签字).
+> 帮助阅读者纵向上手 — tacit knowledge 在此. 横向同类对比见上方 §同类 Skill 对比.
+
+### 材料方案
+- 错题元数据落单文件头，彻底消除 index.json 冲突。
+- 静态检查只扫 diff 新增行，不误伤存量历史大文件。
+- 已静态化错题毕业出日常检索，防错题库膨胀拖垮精度。
+
+### 推荐用法
+- 开工前跑 `--phase pre` 定级并查 Top-3。
+- 高危编辑用 `--mid` 快检，提 PR 跑硬检与单测差集。
+- 多人贡献错题用 `--id date`，合入前跑重建索引。
+
+### 已知限制
+- 当前内置前端栈，其他语言需扩展 `stacks/` 切片。
+- 非全量编译器 AST 分析，需配合类型检查与单测兜底。
+- 暗色/弱网渲染仍需结合本地构建与浏览器三态实测。
+
+## 更新说明
+
+### v1.0.0（2026-12-22）
+- **正式升级为 `code-guard` 多栈可扩展底座**：在 `frontend-pr-gate` 基础上升级为全链路防错与错题进化架构，涵盖 `PRE/T0/T1/T2` 自动探栈分级、`<1s` 写中单文件护栏、工作区感知与 Monorepo 隔离的 L1 硬检与用例级单测差集，并全面支持 `.code-guard/` 配置/私坑目录（100% 向下兼容 `.pr-gate/` 与 `pr-gate-allow`）。
+- **无冲突团队协作错题架构**：内置零依赖 YAML frontmatter 解析/序列化器（`_lib/frontmatter.py`），支持 `--id date` 碰撞免疫日期 ID、`--rebuild-index` 确定性索引重建、`--sync-frontmatter` 幂等同步及 `--audit` 前后元数据漂移校验。
+- **精选通用前端错题库**：收录 28 条经完整脱敏的跨项目通用/前端栈高频错题（`active=24`、`compiled_to_l1=4`），0 单仓业务私有词汇泄漏。
