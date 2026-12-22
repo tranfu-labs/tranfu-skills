@@ -18,6 +18,8 @@ Supports:
   * G7_I18N_FALLBACK_RACE: Unprotected locale fallback inside catch
   * G8_REPO_CHECK_FAILED / G8_TYPECHECK_FAILED / G8_TYPECHECK_UNAVAILABLE: check:* / lint / typecheck / vue-tsc / tsc Project References
   * G9_SUPPRESSION_COMMENT: @ts-ignore / @ts-nocheck / bare eslint-disable anti-bypass
+  * G10_ASYNC_OR_RETURN_PROMISE_EXECUTOR: async Promise executor or returning a call inside new Promise()
+  * G11_FLOAT_DECIMAL_SCALING: Number()/parseFloat() scaled by 10**decimals precision loss
 - Automatic stack-filtered linkage of graduated (compiled_to_l1) postmortems on triggered L1 findings
 """
 from __future__ import annotations
@@ -210,6 +212,72 @@ PROMISE_ALL_SETTLED_RE = re.compile(r"\bPromise\s*\.\s*allSettled\s*\(")
 PROMISE_COMBINATOR_RE = re.compile(r"\bPromise\s*\.\s*(?:all|race|any)\s*\(")
 PROMISE_ANY_COMBINATOR_RE = re.compile(r"\bPromise\s*\.\s*(?:all|allSettled|race|any)\s*\(")
 THEN_CALL_RE = re.compile(r"\.\s*then\s*\(")
+NEW_PROMISE_CALL_RE = re.compile(r"\bnew\s+Promise\s*(?:<[^>]*>)?\s*\(")
+ASYNC_PROMISE_EXEC_RE = re.compile(r"\bnew\s+Promise\s*(?:<[^>]*>)?\s*\(\s*async\b")
+PROMISE_EXEC_RETURN_CALL_RE = re.compile(r"\breturn\s+(?:await\s+)?([A-Za-z_$][\w$.]*)\s*\(")
+PROMISE_SAFE_RETURN_CALLEES = {"resolve", "reject", "clearTimeout", "clearInterval", "cancelAnimationFrame"}
+FLOAT_DECIMAL_SCALE_RE = re.compile(
+    r"(?:(?<![.\w$])(?:Number|parseFloat)\s*\([^()\n]+\)\s*(?:\*|\/)\s*(?:10\s*\*\*|Math\s*\.\s*pow\s*\(\s*10\b|1e(?:6|8|9|12|18)\b)"
+    r"|(?:10\s*\*\*|Math\s*\.\s*pow\s*\(\s*10\b|1e(?:6|8|9|12|18)\b)[^;\n]*\*\s*(?:Number|parseFloat)\s*\()"
+)
+
+
+def _find_promise_executor_return_call(
+    stripped_lines: Sequence[str],
+    start_idx: int,
+    start_col: int,
+) -> Optional[Tuple[int, str]]:
+    """Detect direct `return fn(...)` inside a `new Promise((resolve, reject) => { ... })` body.
+
+    Skips nested inner function/arrow bodies and safe `return resolve(...)`/`return reject(...)` calls.
+    """
+    n_lines = len(stripped_lines)
+    # Locate the executor's opening `{` within a short header window after `new Promise(`.
+    exec_brace_pos: Optional[Tuple[int, int]] = None
+    seen_arrow_or_fn = False
+    for li in range(start_idx, min(n_lines, start_idx + 4)):
+        line = stripped_lines[li]
+        c0 = start_col if li == start_idx else 0
+        sub = line[c0:]
+        if "=>" in sub or re.search(r"\bfunction\b", sub):
+            seen_arrow_or_fn = True
+        b_idx = line.find("{", c0)
+        if b_idx != -1 and seen_arrow_or_fn:
+            exec_brace_pos = (li, b_idx)
+            break
+    if exec_brace_pos is None:
+        return None
+
+    # Walk executor body tracking brace depth and nested function depth.
+    b_li, b_col = exec_brace_pos
+    depth = 0
+    nested_fn_depths: List[int] = []
+    for li in range(b_li, min(n_lines, b_li + 80)):
+        line = stripped_lines[li]
+        c_start = b_col if li == b_li else 0
+        i = c_start
+        while i < len(line):
+            ch = line[i]
+            if ch == "{":
+                depth += 1
+                if depth > 1 and _is_fn_opening_brace(stripped_lines, li, i):
+                    nested_fn_depths.append(depth)
+            elif ch == "}":
+                if nested_fn_depths and nested_fn_depths[-1] == depth:
+                    nested_fn_depths.pop()
+                depth -= 1
+                if depth <= 0:
+                    return None
+            i += 1
+
+        if depth >= 1 and not nested_fn_depths:
+            scan_seg = line[b_col + 1:] if li == b_li else line
+            m_ret = PROMISE_EXEC_RETURN_CALL_RE.search(scan_seg)
+            if m_ret:
+                callee = m_ret.group(1).split(".")[-1]
+                if callee not in PROMISE_SAFE_RETURN_CALLEES:
+                    return (li + 1, m_ret.group(1))
+    return None
 
 
 def _build_error_boundary_re(custom_components: Sequence[str] = ()) -> re.Pattern:
@@ -1360,6 +1428,47 @@ def _check_single_file(
                     "line": unstored_timer_line or uncleaned_scope_line or non_exempt_lines[0],
                     "message": f"Added {timer_fn}() ({detail}; risk: rapid re-click race, interval leak, or post-unmount state update).",
                 })
+
+        # 3f. G10: async Promise executor or returning a call inside new Promise(...) executor
+        g10_reported = False
+        for ln in sorted(script_added_nums):
+            if g10_reported or not (1 <= ln <= len(stripped_lines)):
+                continue
+            s_line = stripped_lines[ln - 1]
+            if ASYNC_PROMISE_EXEC_RE.search(s_line):
+                errors.append({
+                    "gate": "G10_ASYNC_OR_RETURN_PROMISE_EXECUTOR",
+                    "file": rel_path,
+                    "line": ln,
+                    "message": f"Added async Promise executor at L{ln}; rejected errors inside `new Promise(async ...)` are silently dropped — use an async function instead.",
+                })
+                g10_reported = True
+                break
+            for m_np in NEW_PROMISE_CALL_RE.finditer(s_line):
+                ret_hit = _find_promise_executor_return_call(stripped_lines, ln - 1, m_np.start())
+                if ret_hit is not None:
+                    ret_ln, callee = ret_hit
+                    errors.append({
+                        "gate": "G10_ASYNC_OR_RETURN_PROMISE_EXECUTOR",
+                        "file": rel_path,
+                        "line": ret_ln,
+                        "message": f"Promise executor at L{ln} returns `{callee}(...)` at L{ret_ln} instead of calling resolve/reject; `new Promise` ignores executor return values and hangs callers forever.",
+                    })
+                    g10_reported = True
+                    break
+
+        # 3g. G11: Float scaling of decimal strings via Number()/parseFloat() * 10**decimals
+        for ln in sorted(script_added_nums):
+            if not (1 <= ln <= len(stripped_lines)):
+                continue
+            if FLOAT_DECIMAL_SCALE_RE.search(stripped_lines[ln - 1]):
+                warnings.append({
+                    "gate": "G11_FLOAT_DECIMAL_SCALING",
+                    "file": rel_path,
+                    "line": ln,
+                    "message": f"Float decimal scaling via Number()/parseFloat() * 10**N at L{ln} drops precision beyond 2^53-1; parse string digits and scale with BigInt.",
+                })
+                break
 
         # 4. Deleted static imports -> scan transitive top-level side effects + full re-import exemption + escape hatches
         if script_base is not None and base_ref:

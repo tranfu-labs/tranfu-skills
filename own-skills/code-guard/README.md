@@ -1,5 +1,5 @@
 ---
-description: Full-stack extensible code-quality guard & progressive postmortem evolution framework (currently ships with modern frontend stacks: React / Vue / Next.js / Svelte / Vite / Webpack / Monorepo). Combines automatic stack & risk-tier detection (PRE/T0/T1/T2), <1s mid-write guardrails, worktree-aware L1 static & assertion-level test-diff gates, O(1) Top-K postmortem recall, and conflict-free single-file YAML frontmatter team evolution.
+description: Full-stack extensible code-quality guard & progressive postmortem evolution framework (ships with modern frontend stacks React / Vue / Next.js / Svelte / Vite / Webpack / Monorepo + Node.js backend / PostgreSQL / Prisma / Redis stack pack). Combines automatic stack & risk-tier detection (PRE/T0/T1/T2), <1s mid-write guardrails, worktree-aware L1 static & assertion-level test-diff gates, O(1) Top-K postmortem recall, and conflict-free single-file YAML frontmatter team evolution.
 prompt_examples:
   - scene: Plan and implement a frontend feature or refactor with automatic stack detection and shallow nesting
     prompt: Use $code-guard to run pre-write stack detection and Top-3 postmortem lookup before refactoring this module, keep added nesting <= 3, and pass L1 static checks + assertion-level test diff before opening a PR.
@@ -73,11 +73,16 @@ python3 <skill>/scripts/add_postmortem.py --audit
 - 多人贡献错题用 `--id date`，合入前跑重建索引。
 
 ### 已知限制
-- 当前内置前端栈，其他语言需扩展 `stacks/` 切片。
+- 当前内置前端与 Node.js 后端栈，Go/Rust/Python 需扩展 `stacks/` 切片。
 - 非全量编译器 AST 分析，需配合类型检查与单测兜底。
 - 暗色/弱网渲染仍需结合本地构建与浏览器三态实测。
 
 ## Changelog
+
+### v1.1.0 (2026-12-22)
+- **First non-frontend stack slice (`references/stacks/node-backend.md`)**: Auto-detected on Express/Fastify/Koa/Hono/NestJS/Prisma/PostgreSQL/Redis/SQLite projects, covering UTC DB connection pools, restricted-role column grants, in-transaction `clock_timestamp()` lease re-checks, Redis Streams `NOGROUP` isolation, parallel SSE end-frame coordination, OAuth atomic challenge consumption, reverse-proxy rate-limit isolation, and release-script guards.
+- **2 new zero-FP L1 static gates (`scripts/run_pr_gate.py`)**: Added `G10_ASYNC_OR_RETURN_PROMISE_EXECUTOR` (`[ERROR]`, blocks `new Promise(async ...)` and direct `return call()` inside `new Promise` executors) and `G11_FLOAT_DECIMAL_SCALING` (`[WARN]`, strict-blocking on `Number()/parseFloat() * 10**decimals` precision loss).
+- **Team postmortem consolidation (85 raw inbox items → 16 distilled cards, `28 → 44` total)**: Curated and deduplicated team contributions (`PM-039`–`PM-054`) plus enriched `PM-008` and `PM-022`, covering falsy-zero numeric drops, timeout-as-failure duplicate submits, `A->B->A` stale overwrites, cancel/polling overlap starvation, SSE early close, failure blast-radius & empty-on-error cache poisoning, fixed-point precision, prerender `noindex`/sitemap shard cache drift, React focus/auth-flash, DB timezone/grants/leases, OAuth/proxy security, and deterministic testing.
 
 ### v1.0.0 (2026-12-22)
 - **Full-stack extensible architecture (`code-guard`)**: Evolved from `frontend-pr-gate` into a multi-stack extensible code-quality and postmortem evolution base with automatic `PRE/T0/T1/T2` risk routing, `<1s` mid-write checks, Monorepo-scoped L1 + assertion-level test diffs, and `.code-guard/` config/overlay storage (100% backward-compatible with `.pr-gate/` and `pr-gate-allow`).

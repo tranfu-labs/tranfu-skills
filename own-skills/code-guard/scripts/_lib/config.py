@@ -45,6 +45,24 @@ DEP_TO_EXTRA_STACK_TAG: Dict[str, str] = {
     "react-router": "react-router",
     "react-router-dom": "react-router",
     "vue-router": "vue-router",
+    "@tanstack/react-table": "tanstack-table",
+    "express": "node-backend",
+    "fastify": "node-backend",
+    "koa": "node-backend",
+    "hono": "node-backend",
+    "@nestjs/core": "node-backend",
+    "@prisma/client": "prisma",
+    "prisma": "prisma",
+    "pg": "postgres",
+    "postgres": "postgres",
+    "drizzle-orm": "postgres",
+    "typeorm": "node-backend",
+    "mysql2": "node-backend",
+    "ioredis": "redis",
+    "redis": "redis",
+    "bullmq": "redis",
+    "better-sqlite3": "sqlite",
+    "sqlite3": "sqlite",
 }
 
 # Explicit L1 Gate Registry — single source of truth for severity and blocking contracts.
@@ -69,6 +87,8 @@ GATE_REGISTRY: Dict[str, Dict[str, object]] = {
     "G8_TYPECHECK_UNAVAILABLE": {"severity": "WARN", "blocking": False, "strict_blocking": True, "category": "ops-status"},
     "G8_LINT_UNAVAILABLE": {"severity": "WARN", "blocking": False, "strict_blocking": True, "category": "ops-status"},
     "G9_SUPPRESSION_COMMENT": {"severity": "WARN", "blocking": False, "strict_blocking": True, "category": "anti-bypass"},
+    "G10_ASYNC_OR_RETURN_PROMISE_EXECUTOR": {"severity": "ERROR", "blocking": True, "strict_blocking": True, "category": "async-resilience"},
+    "G11_FLOAT_DECIMAL_SCALING": {"severity": "WARN", "blocking": False, "strict_blocking": True, "category": "precision"},
 }
 
 STRICT_BLOCKING_WARNING_GATES: Set[str] = {
