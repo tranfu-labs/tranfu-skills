@@ -1,5 +1,5 @@
 ---
-description: 前端低缺陷 PR 交付与渐进式错题本门禁系统：前置解耦与浅嵌套编码规范（L0）、零 Token 本地确定性硬检与 Jest/Vitest 全量单测差集脚本（L1）、基于 JSON 索引的 O(1) 按需错题本召回与 9 条精炼红队清单（L2），以及将新 Bug 沉淀为永久护栏的错题进化飞轮（L3）。
+description: "[已弃用 — 已升级并迁移至 code-guard] 前端低缺陷 PR 交付与渐进式错题本门禁系统：前置解耦与浅嵌套编码规范（L0）、零 Token 本地确定性硬检与 Jest/Vitest 全量单测差集脚本（L1）、基于 JSON 索引的 O(1) 按需错题本召回与 9 条精炼红队清单（L2），以及将新 Bug 沉淀为永久护栏的错题进化飞轮（L3）。"
 prompt_examples:
   - scene: 重构前端模块并要求浅嵌套、低耦合交付
     prompt: 使用 $frontend-pr-gate 重构该组件，严格控制新增代码嵌套不超过 3 层、补齐异步错误边界，并在提 PR 前通过全部 L1 硬检与全量单测差集。
@@ -9,7 +9,10 @@ prompt_examples:
     prompt: 使用 $frontend-pr-gate（L3）把这次排查出的 Bug 沉淀进结构化错题本，并优先补齐 L1 自动检查规则或单测护栏，防止复犯。
 ---
 
-# 前端低缺陷门禁与错题本（Frontend PR Gate）
+# 前端低缺陷门禁与错题本（Frontend PR Gate · 已弃用）
+
+> [!WARNING]
+> **已弃用 — 请迁移至 [`code-guard`](../code-guard/SKILL.md)**：本 Skill 已正式升级并更名为 **`code-guard`**（`own-skills/code-guard`），新增自动探栈分级（`PRE/T0/T1/T2`）、Mid 阶段 `<1s` 单文件护栏、工作区感知 L1、用例级单测差集、单文件元数据无冲突协作与毕业制防臃肿架构，并预留多语言扩展能力。本目录仅保留历史归档兼容，请直接安装 [`code-guard`](../code-guard/SKILL.md)（原生兼容旧仓 `.pr-gate/` 错题本目录）。
 
 面向前端日常开发、重构与性能优化 PR 的 **4 层低缺陷交付与渐进式错题本系统**——既在写代码前约束解耦与浅嵌套，又在提 PR 前用确定性脚本自动拦截高危回归，并通过按需索引让错题本越积累越准、却不会拖垮上下文消耗。
 
@@ -25,6 +28,7 @@ prompt_examples:
 > 由 tranfu-publish 起草, 作者签字. 帮助阅读者横向决定要装哪个 / 跳到更合适的同类.
 
 ### 公司库内
+- [code-guard](../code-guard/SKILL.md) — **本 Skill 的正式升级替代版**：全链路代码防错与错题进化底座（自动探栈分级 `PRE/T0/T1/T2`、Mid 单文件护栏、工作区感知 L1、用例级单测差集与毕业制防臃肿），向下兼容 `.pr-gate/`，请优先迁移安装。
 - [ui-guard](../ui-guard/SKILL.md) — 面向已有设计系统与 Storybook 的视觉/UX 截屏防跑偏守护; **本 skill 区别**: 本 skill 聚焦前端代码结构、异步容错、隐式副作用与全量单测差集硬门禁，两者互补。
 - [agent-iter-craft](../agent-iter-craft/SKILL.md) — 领域无关的多轮自主迭代与独立盲审方法论; **本 skill 区别**: 本 skill 提供前端 PR 专属的 L0 编码规范、L1 本地脚本硬检与按需错题本，可作为其前置门禁。
 - [codebase-slim](../codebase-slim/SKILL.md) — 面向存量仓库的架构瘦身与代码删减流程; **本 skill 区别**: 本 skill 面向日常前端 PR 交付防回归，重点抓删 import 副作用、异步白屏与按需错题召回。
@@ -58,6 +62,9 @@ prompt_examples:
 - 跨浏览器暗色/弱网渲染仍需结合本地构建与浏览器实测验证。
 
 ## 更新说明
+
+### v0.2.1（2026-12-22）
+- **弃用与迁移公告**：本 Skill 已正式升级并更名为 [`code-guard`](../code-guard/SKILL.md)（`own-skills/code-guard`），后续功能迭代与错题本维护全部在 `code-guard` 进行。本目录保留现有脚本与文件供旧环境兼容，`code-guard` 原生向下兼容仓库已有 `.pr-gate/` 目录。
 
 ### v0.2.0（2026-12-21）
 - **L1 门禁脚本升级**：`run_pr_gate.py` 新增 `G6_LAZY_IMPORT_AFTER_SIDE_EFFECT`（拦截链上授权/签名后再动态 `import()` SDK）、`G7_I18N_FALLBACK_RACE`（检测缺少请求代次校验的 i18n 异步回退覆盖）、`--run-repo-checks`（自动执行仓库 `package.json` 中 `check:*` 脚本，禁止缺 CLI 静默跳过），并收紧 `G3_LAZY_NO_ERROR_BOUNDARY` 强制布局非核心组件配局部错误边界；`diff_full_tests.py` 支持 Vitest 自动识别、`--reuse-head` 与 git worktree 路径归一化。
