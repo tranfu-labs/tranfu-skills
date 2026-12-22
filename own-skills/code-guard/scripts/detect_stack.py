@@ -409,6 +409,15 @@ def detect_repo_stack(
         if mapped:
             tags.add(mapped)
 
+    backend_deps = {
+        "express", "fastify", "koa", "hono", "@nestjs/core",
+        "@prisma/client", "prisma", "pg", "postgres", "mysql2",
+        "drizzle-orm", "typeorm", "ioredis", "redis", "bullmq",
+        "better-sqlite3", "sqlite3",
+    }
+    if (fw_deps & backend_deps) or _has_file("prisma/schema.prisma", scoped_pkgs):
+        tags.add("node-backend")
+
     if not (tags & {"react", "vue", "svelte", "angular"}):
         if is_subpkg_scoped:
             for sf in clean_scope_files:
@@ -1265,6 +1274,8 @@ def select_recommended_packs(
         packs.append("references/stacks/svelte.md")
     if "nextjs" in tags:
         packs.append("references/stacks/nextjs.md")
+    if "node-backend" in tags:
+        packs.append("references/stacks/node-backend.md")
 
     has_bundler_tag = bool(tags & {"vite", "webpack", "rspack", "rollup", "esbuild"})
     bundler_scan_files = list(planned_files) if (phase == "pre" and planned_files) else files_for_packs

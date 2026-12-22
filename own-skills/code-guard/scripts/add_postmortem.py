@@ -83,6 +83,7 @@ BUILTIN_STACK_TAGS: Set[str] = {
     "react", "vue", "svelte", "angular", "nextjs", "nuxt",
     "webpack", "vite", "rspack", "rollup", "esbuild",
     "vitest", "jest", "typescript",
+    "node-backend", "postgres", "prisma", "redis", "sqlite",
 }
 
 # Operational / runner status codes in run_pr_gate.py that are NOT code-defect blocking gates

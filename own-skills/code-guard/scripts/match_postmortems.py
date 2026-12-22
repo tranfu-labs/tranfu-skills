@@ -373,6 +373,16 @@ def infer_query_stack(extra_keywords: Sequence[str], files: Sequence[str]) -> Tu
         tags.add("webpack")
     if re.search(r"\b(?:tsc|tsconfig|typescript)\b|\.ts\b|\.tsx\b", blob):
         tags.add("typescript")
+    if re.search(r"\b(?:node-backend|express|fastify|koa|hono|nestjs|prisma|postgres|postgresql|pg|redis|ioredis|bullmq|sqlite|clock_timestamp|nogroup|x-forwarded-for|oauth)\b", blob):
+        tags.add("node-backend")
+    if re.search(r"\b(?:postgres|postgresql|pg|clock_timestamp|42501|migration)\b", blob):
+        tags.add("postgres")
+    if re.search(r"\bprisma\b", blob):
+        tags.add("prisma")
+    if re.search(r"\b(?:redis|ioredis|bullmq|nogroup|xreadgroup)\b", blob):
+        tags.add("redis")
+    if re.search(r"\b(?:sqlite|better-sqlite3|sqlite3)\b", blob):
+        tags.add("sqlite")
     for dom, rx in keyword_detectors:
         if rx.search(blob):
             tags.add(dom)

@@ -894,6 +894,532 @@
       "l1_check": "unit test: all-rejected allSettled throws; real AntD Form zero Fragment warning; deferred in-flight race & submit button block",
       "doc": "cases/async-resilience/PM-036-allsettled-total-failure-and-form-item-fragment.md",
       "created_at": "2026-12-22"
+    },
+    {
+      "id": "PM-039-falsy-zero-drops-valid-updates",
+      "domain": "state-ui",
+      "severity": "P0",
+      "scope": "universal",
+      "stack_tags": [],
+      "status": "active",
+      "cluster": "state-data-integrity",
+      "one_liner": "Using truthiness checks like if (balance) or requiring confirmations > 0 drops legitimate numeric 0 updates (leaving stale positive values on screen) and misclassifies finalized receipts with null confirmations as failures.",
+      "file_globs": [],
+      "diff_patterns": [
+        "\\bif\\s*\\(\\s*!?(?:balance|amount|confirmations|qty|quantity|count)\\s*\\)|confirmations\\s*>\\s*0"
+      ],
+      "keywords": [
+        "falsy",
+        "zero",
+        "balance",
+        "0",
+        "归零",
+        "confirmations",
+        "finalized",
+        "websocket",
+        "subscription",
+        "Number.isFinite",
+        "stale value"
+      ],
+      "l1_check": "Unit test replaying positive -> 0 -> missing -> negative payloads and finalized receipt with null confirmations",
+      "doc": "cases/state-ui/PM-039-falsy-zero-drops-valid-updates.md",
+      "created_at": "2026-12-22"
+    },
+    {
+      "id": "PM-040-timeout-treated-as-failure-duplicate-submit",
+      "domain": "async-resilience",
+      "severity": "P0",
+      "scope": "universal",
+      "stack_tags": [],
+      "status": "active",
+      "cluster": "idempotent-submit-retry",
+      "one_liner": "Treating confirmation timeout, polling exhaustion, missing final push, or response-schema parse failure as definitive execution failure causes users or retry loops to re-submit already-executed operations; keep an idempotent ID and query status before retrying.",
+      "file_globs": [],
+      "diff_patterns": [
+        "timeout.*status\\s*[:=]\\s*['\\\"]fail|poll.*exhaust|maxRetries.*fail|confirmationStatus"
+      ],
+      "keywords": [
+        "timeout",
+        "duplicate submit",
+        "idempotent",
+        "receipt",
+        "回执",
+        "超时",
+        "重复提交",
+        "pending",
+        "unknown",
+        "polling exhaustion",
+        "retry loop",
+        "batch recheck"
+      ],
+      "l1_check": "Unit test simulating receipt timeout, double-click retry, late success, definitive per-item failure, and schema mismatch after server write",
+      "doc": "cases/async-resilience/PM-040-timeout-treated-as-failure-duplicate-submit.md",
+      "created_at": "2026-12-22"
+    },
+    {
+      "id": "PM-041-aba-switch-and-stale-async-overwrite",
+      "domain": "state-ui",
+      "severity": "P0",
+      "scope": "universal",
+      "stack_tags": [],
+      "status": "active",
+      "cluster": "async-stale-race",
+      "one_liner": "Comparing only target/parameter values misses A->B->A switches and re-imports, letting stale previews, authorizations, account queries, or background backfills overwrite newer state or pair old totals with new units/decimals.",
+      "file_globs": [],
+      "diff_patterns": [
+        "activeAccount|selectedAsset|stale|generation|requestId|backfill|decimals\\s*\\?\\?"
+      ],
+      "keywords": [
+        "ABA",
+        "stale response",
+        "account switch",
+        "re-import",
+        "generation",
+        "epoch",
+        "backfill overwrite",
+        "unit mismatch",
+        "decimals reset",
+        "切换账户",
+        "旧响应覆盖"
+      ],
+      "l1_check": "Concurrency test covering A->B->A switch, account disconnect/switch, re-import during refresh, and out-of-order background backfill",
+      "doc": "cases/state-ui/PM-041-aba-switch-and-stale-async-overwrite.md",
+      "created_at": "2026-12-22"
+    },
+    {
+      "id": "PM-042-cancel-signal-and-polling-overlap-starvation",
+      "domain": "async-resilience",
+      "severity": "P1",
+      "scope": "universal",
+      "stack_tags": [],
+      "status": "active",
+      "cluster": "async-cancel-poll",
+      "one_liner": "Checking cancel flags only before preflight lets stopped tasks still fire; fixed-interval polling shorter than response latency self-cancels every response; forEach(sleep(N)) bursts requests together; and pause/resume without lock-recheck reuses expired preparations.",
+      "file_globs": [],
+      "diff_patterns": [
+        "AbortController|AbortSignal|setInterval|forEach\\s*\\(\\s*async|resume.*prepare|queueTimeout"
+      ],
+      "keywords": [
+        "AbortController",
+        "cancel",
+        "preflight",
+        "polling overlap",
+        "starvation",
+        "forEach sleep",
+        "burst",
+        "rate limit queue",
+        "pause resume",
+        "轮询间隔",
+        "取消信号"
+      ],
+      "l1_check": "Fake-timer tests for cancel-during-preflight, slow poll (> interval), concurrency/spacing queue, and long pause/resume under lock",
+      "doc": "cases/async-resilience/PM-042-cancel-signal-and-polling-overlap-starvation.md",
+      "created_at": "2026-12-22"
+    },
+    {
+      "id": "PM-043-promise-executor-return-and-sse-early-close",
+      "domain": "async-resilience",
+      "severity": "P1",
+      "scope": "universal",
+      "stack_tags": [],
+      "status": "active",
+      "cluster": "stream-promise-lifecycle",
+      "one_liner": "Returning a recursive Promise inside new Promise() hangs callers forever; emitting SSE end-frames from the fastest parallel branch drops slower results; and serial gateway fallbacks block fast mirrors behind a hung primary.",
+      "file_globs": [],
+      "diff_patterns": [
+        "new\\s+Promise\\s*\\(|text/event-stream|updating\\s*:\\s*false|EventSource|ReadableStream"
+      ],
+      "keywords": [
+        "new Promise",
+        "executor return",
+        "pagination hang",
+        "SSE",
+        "event-stream",
+        "early close",
+        "updating false",
+        "hedged fallback",
+        "serial fallback",
+        "游标分页",
+        "流式响应"
+      ],
+      "l1_check": "partial: run_pr_gate.py:G10_ASYNC_OR_RETURN_PROMISE_EXECUTOR + unit tests for cursor pagination, swapped parallel SSE completion order, and hedged fallback",
+      "doc": "cases/async-resilience/PM-043-promise-executor-return-and-sse-early-close.md",
+      "created_at": "2026-12-22"
+    },
+    {
+      "id": "PM-044-batch-failure-blast-radius-and-cache-poisoning",
+      "domain": "async-resilience",
+      "severity": "P0",
+      "scope": "universal",
+      "stack_tags": [],
+      "status": "active",
+      "cluster": "resilience-isolation",
+      "one_liner": "Escalating a single-endpoint 429/403 to global circuit-breaking, blocking whole-batch snapshots on one slow item, dropping sibling successes, caching empty results when all calls failed, or reporting 0-success batches as 'partial success' amplifies localized faults into outages.",
+      "file_globs": [],
+      "diff_patterns": [
+        "circuitBreaker|cooldown|partial.?success|negativeCache|emptyCache|cache\\.set"
+      ],
+      "keywords": [
+        "rate limit",
+        "circuit breaker",
+        "blast radius",
+        "429",
+        "partial success",
+        "empty cache",
+        "negative cache",
+        "single failure",
+        "熔断",
+        "限流",
+        "空缓存",
+        "部分成功"
+      ],
+      "l1_check": "Fault-injection tests for single-method 429, slow single subscription, partial row failure, all-upstream-500 with skipped optional branch, and 0-success batch summary",
+      "doc": "cases/async-resilience/PM-044-batch-failure-blast-radius-and-cache-poisoning.md",
+      "created_at": "2026-12-22"
+    },
+    {
+      "id": "PM-045-shared-subscription-and-client-lifecycle-leak",
+      "domain": "side-effects",
+      "severity": "P1",
+      "scope": "universal",
+      "stack_tags": [],
+      "status": "active",
+      "cluster": "resource-lifecycle",
+      "one_liner": "Creating fresh clients on periodic refresh without unregistering from global Sets leaks memory; un-refcounted linked streams outlive closed panels; and binding primary streams to page mount tears them down on intra-app navigation.",
+      "file_globs": [],
+      "diff_patterns": [
+        "new\\s+Set\\s*\\(|subscribe|EventSource|WebSocket|unregister|refCount"
+      ],
+      "keywords": [
+        "memory leak",
+        "client leak",
+        "global Set",
+        "shared subscription",
+        "refCount",
+        "SSE",
+        "WebSocket",
+        "route navigation",
+        "资源泄漏",
+        "共享订阅"
+      ],
+      "l1_check": "Lifecycle tests asserting stable registry size across repeated refreshes, zero active linked streams after last consumer closes, and single persistent primary stream across route switches",
+      "doc": "cases/side-effects/PM-045-shared-subscription-and-client-lifecycle-leak.md",
+      "created_at": "2026-12-22"
+    },
+    {
+      "id": "PM-046-fixed-point-precision-and-unit-binding",
+      "domain": "state-ui",
+      "severity": "P0",
+      "scope": "universal",
+      "stack_tags": [],
+      "status": "active",
+      "cluster": "precision-money-units",
+      "one_liner": "Scaling decimal strings via Number()/parseFloat() drops least-significant digits beyond 2^53-1; unbounded max-amount subtraction produces negatives; unquoted raw quantities get labeled in target currency; and micro-unit integers get treated as whole units.",
+      "file_globs": [],
+      "diff_patterns": [
+        "(?:Number|parseFloat)\\s*\\([^)]+\\)\\s*\\*\\s*(?:10\\s*\\*\\*|Math\\.pow|1e[689])|maxAvailable|parseUnits|decimals"
+      ],
+      "keywords": [
+        "BigInt",
+        "precision",
+        "fixed-point",
+        "decimals",
+        "Number",
+        "parseFloat",
+        "negative max",
+        "currency label",
+        "micro-unit",
+        "batch byte overflow",
+        "高精度",
+        "定点数"
+      ],
+      "l1_check": "run_pr_gate.py:G11_FLOAT_DECIMAL_SCALING + boundary unit tests for >2^53-1 decimal strings, balance < fee clamp, missing quote unit display, and serialized batch byte limit",
+      "doc": "cases/state-ui/PM-046-fixed-point-precision-and-unit-binding.md",
+      "created_at": "2026-12-22"
+    },
+    {
+      "id": "PM-047-prerender-seo-robots-and-sitemap-cache-drift",
+      "domain": "i18n-routing",
+      "severity": "P1",
+      "scope": "universal",
+      "stack_tags": [],
+      "status": "active",
+      "cluster": "seo-prerender-cache",
+      "one_liner": "Maintaining separate public-route allowlists for sitemaps vs static HTML prerender leaves indexable pages with initial <meta name='robots' content='noindex'>, while CDN sitemap shards can stay stale even when root sitemap index or query-string probes look fresh.",
+      "file_globs": [
+        "scripts/*sitemap*",
+        "scripts/*seo*",
+        "scripts/*prerender*",
+        "**/robots*",
+        "**/sitemap*"
+      ],
+      "diff_patterns": [
+        "noindex|robots|sitemap"
+      ],
+      "keywords": [
+        "SEO",
+        "noindex",
+        "robots",
+        "sitemap",
+        "prerender",
+        "static HTML",
+        "CDN cache",
+        "sitemap shard",
+        "站点地图",
+        "禁止收录"
+      ],
+      "l1_check": "Post-build HTML test asserting every public route has exactly 1 indexable robots tag (and private/error pages keep noindex) + parameterless shard verification",
+      "doc": "cases/i18n-routing/PM-047-prerender-seo-robots-and-sitemap-cache-drift.md",
+      "created_at": "2026-12-22"
+    },
+    {
+      "id": "PM-048-react-ui-identity-focus-and-auth-flash",
+      "domain": "state-ui",
+      "severity": "P1",
+      "scope": "stack",
+      "stack_tags": [
+        "react"
+      ],
+      "status": "active",
+      "cluster": "react-ui-state",
+      "one_liner": "React UI regressions from shared non-unique row keys, un-memoized TanStack Table columns destroying focus on modal close, auth-restore login flashes, bypassed form/Zod error mappers, unscoped global CSS, and single-char/double-click async UI traps.",
+      "file_globs": [],
+      "diff_patterns": [
+        "useReactTable|columns\\s*:\\s*\\[|safeParse|isAuthenticated|transform.*transition"
+      ],
+      "keywords": [
+        "React",
+        "TanStack Table",
+        "useMemo columns",
+        "focus lost",
+        "auth flash",
+        "login flash",
+        "Zod safeParse",
+        "duplicate row key",
+        "global CSS leak",
+        "min-length search",
+        "slider animation",
+        "color contrast"
+      ],
+      "l1_check": "Component tests for composite row selection, DOM node focus preservation after Escape, auth restore mount count == 1, shared Zod field error mapping, and min-length search guard",
+      "doc": "cases/state-ui/PM-048-react-ui-identity-focus-and-auth-flash.md",
+      "created_at": "2026-12-22"
+    },
+    {
+      "id": "PM-049-postgres-timezone-utc-and-column-grants",
+      "domain": "side-effects",
+      "severity": "P0",
+      "scope": "stack",
+      "stack_tags": [
+        "node-backend"
+      ],
+      "status": "active",
+      "cluster": "db-contract",
+      "one_liner": "Inheriting non-UTC DB session timezone (e.g. UTC+8) silently shifts timestamps/expirations by 8 hours; ORM INSERT/JOIN queries fail with 42501 under restricted DB roles when column grants omit DEFAULT or optional-module columns; and migration checks break on post-merge ordering.",
+      "file_globs": [
+        "**/*prisma*",
+        "**/*migration*",
+        "**/*grant*",
+        "**/*db*",
+        "**/*pool*"
+      ],
+      "diff_patterns": [
+        "PrismaClient|createPool|SET TIME ZONE|42501|PRAGMA database_list|migration"
+      ],
+      "keywords": [
+        "PostgreSQL",
+        "Prisma",
+        "timezone",
+        "UTC",
+        "UTC+8",
+        "8 hours",
+        "column grant",
+        "42501",
+        "restricted role",
+        "migration order",
+        "SQLite",
+        "PRAGMA database_list",
+        "时区",
+        "列级权限"
+      ],
+      "l1_check": "Integration tests using non-UTC test DB + independent client timestamp check, real restricted DB role (not superuser), and migration ID/checksum verification",
+      "doc": "cases/side-effects/PM-049-postgres-timezone-utc-and-column-grants.md",
+      "created_at": "2026-12-22"
+    },
+    {
+      "id": "PM-050-distributed-lease-and-redis-stream-recovery",
+      "domain": "async-resilience",
+      "severity": "P0",
+      "scope": "stack",
+      "stack_tags": [
+        "node-backend"
+      ],
+      "status": "active",
+      "cluster": "distributed-state",
+      "one_liner": "Checking distributed write-leases only at task entry allows expired-lease commits during long deletes (use clock_timestamp() before commit); failing a Redis recovery stream aborts already-claimed live messages into timeout redelivery; and second-precision external receipts look older than local millisecond rows.",
+      "file_globs": [
+        "**/*redis*",
+        "**/*stream*",
+        "**/*lease*",
+        "**/*worker*",
+        "**/*consumer*"
+      ],
+      "diff_patterns": [
+        "XREADGROUP|NOGROUP|clock_timestamp|FOR UPDATE|EPIPE|events\\.once"
+      ],
+      "keywords": [
+        "Redis Streams",
+        "NOGROUP",
+        "consumer group",
+        "distributed lease",
+        "clock_timestamp",
+        "row lock",
+        "EPIPE",
+        "reconnect",
+        "second vs millisecond",
+        "租约",
+        "消费组"
+      ],
+      "l1_check": "Transaction trigger test expiring lease mid-delete, Redis NOGROUP/WRONGTYPE dual-stream test, and same-second vs real out-of-order timestamp test",
+      "doc": "cases/async-resilience/PM-050-distributed-lease-and-redis-stream-recovery.md",
+      "created_at": "2026-12-22"
+    },
+    {
+      "id": "PM-051-oauth-challenge-race-and-proxy-rate-limit",
+      "domain": "side-effects",
+      "severity": "P0",
+      "scope": "stack",
+      "stack_tags": [
+        "node-backend"
+      ],
+      "status": "active",
+      "cluster": "auth-proxy-security",
+      "one_liner": "Pop-then-verify OAuth challenges lets stale callbacks delete newer logins; trusting proxy upstream IP in login rate-limiters locks out innocent users behind the same proxy; and hardcoded endpoints/health network names mask real connections or server-side CORS 403s.",
+      "file_globs": [
+        "**/*oauth*",
+        "**/*auth*",
+        "**/*login*",
+        "**/*proxy*",
+        "**/*health*",
+        "**/*nginx*"
+      ],
+      "diff_patterns": [
+        "x-forwarded-for|trust proxy|oauth.*state|challenge|healthz|/health"
+      ],
+      "keywords": [
+        "OAuth",
+        "challenge race",
+        "one-time token",
+        "reverse proxy",
+        "X-Forwarded-For",
+        "rate limit lockout",
+        "health check",
+        "hardcoded endpoint",
+        "CORS 403",
+        "OPTIONS preflight"
+      ],
+      "l1_check": "Auth tests for stale OAuth callback vs new login, multi-client behind shared proxy + spoofed X-Forwarded-For, and dynamic health-check network probe",
+      "doc": "cases/side-effects/PM-051-oauth-challenge-race-and-proxy-rate-limit.md",
+      "created_at": "2026-12-22"
+    },
+    {
+      "id": "PM-052-deterministic-event-order-and-clock-boundary-tests",
+      "domain": "testing",
+      "severity": "P1",
+      "scope": "universal",
+      "stack_tags": [],
+      "status": "active",
+      "cluster": "deterministic-testing",
+      "one_liner": "Aggregating same-bucket events by arrival/lexical order corrupts OHLC open/close; wall-clock boundary tests flake when two timestamps hit the same millisecond; untyped vi.fn() passes runtime tests while breaking tsc; and page-wide text selectors click wrong nodes outside virtual lists.",
+      "file_globs": [],
+      "diff_patterns": [
+        "Date\\.now\\(\\)|vi\\.fn\\(\\)|getByText\\(|OHLC|open.*close"
+      ],
+      "keywords": [
+        "deterministic order",
+        "same millisecond",
+        "flaky test",
+        "clock boundary",
+        "vi.fn",
+        "tsc test files",
+        "virtual list",
+        "within container",
+        "OHLC",
+        "同一毫秒",
+        "测试类型检查"
+      ],
+      "l1_check": "Run tsc over test files too; use fixed boundary timestamps (t0-1, t0, t0+1), verified intra-bucket order, and container-scoped DOM queries (within())",
+      "doc": "cases/testing/PM-052-deterministic-event-order-and-clock-boundary-tests.md",
+      "created_at": "2026-12-22"
+    },
+    {
+      "id": "PM-053-workspace-subpath-and-build-subprocess-diagnostics",
+      "domain": "build-cache-assets",
+      "severity": "P1",
+      "scope": "universal",
+      "stack_tags": [],
+      "status": "active",
+      "cluster": "monorepo-build",
+      "one_liner": "Adding a shared package subpath without updating server bundler path maps, moving workspace components without reinstalling from lockfile, misreading fork-ts-checker OOM as parent RPC abort, or stale Vite dev cache breaks builds and module resolution.",
+      "file_globs": [
+        "**/package.json",
+        "**/tsconfig*.json",
+        "**/webpack.config.*",
+        "**/vite.config.*"
+      ],
+      "diff_patterns": [
+        "\"exports\"\\s*:|fork-ts-checker|SIGABRT|workspace:"
+      ],
+      "keywords": [
+        "monorepo",
+        "exports subpath",
+        "bundler alias",
+        "workspace reinstall",
+        "fork-ts-checker",
+        "SIGABRT",
+        "RPC closed",
+        "Vite dev cache",
+        "子路径",
+        "子进程内存"
+      ],
+      "l1_check": "Consumer build + runtime import test from new subpath, clean lockfile install in CI, and chronological child-process exit inspection",
+      "doc": "cases/build-cache-assets/PM-053-workspace-subpath-and-build-subprocess-diagnostics.md",
+      "created_at": "2026-12-22"
+    },
+    {
+      "id": "PM-054-release-script-staging-stdin-proxy-and-lock",
+      "domain": "side-effects",
+      "severity": "P2",
+      "scope": "stack",
+      "stack_tags": [
+        "node-backend"
+      ],
+      "status": "active",
+      "cluster": "ops-release-scripts",
+      "one_liner": "Release scripts break when build-input guards hash git staging state instead of file content, when buffered Enter keys auto-cancel interactive prompts, when prechecks bypass the system proxy and retry 403s, or when a past failed deploy record is treated as an active deploy lock.",
+      "file_globs": [
+        "scripts/*deploy*",
+        "scripts/*release*",
+        "scripts/*publish*"
+      ],
+      "diff_patterns": [
+        "git\\s+status|readline|stdin|HTTP_PROXY|HTTPS_PROXY|deploy.*lock"
+      ],
+      "keywords": [
+        "release script",
+        "deploy precheck",
+        "git staging",
+        "stdin enter",
+        "readline",
+        "HTTPS proxy",
+        "403 retry",
+        "deploy lock",
+        "image digest",
+        "发布脚本"
+      ],
+      "l1_check": "Temp-repo stage/unstage guard test, pty pre-buffered Enter test, proxy/403 no-retry test, and live image digest + health lock check",
+      "doc": "cases/side-effects/PM-054-release-script-staging-stdin-proxy-and-lock.md",
+      "created_at": "2026-12-22"
     }
   ]
 }

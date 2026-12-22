@@ -1,5 +1,5 @@
 ---
-description: 面向全栈/多语言扩展架构的代码全链路防错与渐进式错题进化守卫（当前内置现代前端全栈：React / Vue / Next.js / Svelte / Vite / Webpack / Monorepo）。覆盖写前自动探栈分级（PRE/T0/T1/T2）、写中 <1s 单文件护栏、写后工作区感知 L1 硬检与用例级单测差集、O(1) 按需 Top-K 错题召回，以及基于单文件 YAML 元数据的多人无冲突错题协作飞轮。
+description: 面向全栈/多语言扩展架构的代码全链路防错与渐进式错题进化守卫（内置现代前端全栈 React / Vue / Next.js / Svelte / Vite / Webpack / Monorepo + Node.js 后端 / PostgreSQL / Prisma / Redis 切片）。覆盖写前自动探栈分级（PRE/T0/T1/T2）、写中 <1s 单文件护栏、写后工作区感知 L1 硬检与用例级单测差集、O(1) 按需 Top-K 错题召回，以及基于单文件 YAML 元数据的多人无冲突错题协作飞轮。
 prompt_examples:
   - scene: 写代码前自动探栈定级、查相关历史坑并按浅嵌套规范重构
     prompt: 使用 $code-guard 先做写前探栈与 Top-3 错题预警，控制新增代码嵌套 <= 3 层、补齐异步错误边界，并在提 PR 前通过全部 L1 硬检与用例级单测差集。
@@ -73,11 +73,16 @@ python3 <skill>/scripts/add_postmortem.py --audit
 - 多人贡献错题用 `--id date`，合入前跑重建索引。
 
 ### 已知限制
-- 当前内置前端栈，其他语言需扩展 `stacks/` 切片。
+- 当前内置前端与 Node.js 后端栈，Go/Rust/Python 需扩展 `stacks/` 切片。
 - 非全量编译器 AST 分析，需配合类型检查与单测兜底。
 - 暗色/弱网渲染仍需结合本地构建与浏览器三态实测。
 
 ## 更新说明
+
+### v1.1.0（2026-12-22）
+- **新增首个非前端技术栈切片（`references/stacks/node-backend.md`）**：检测到 Express / Fastify / Koa / Hono / NestJS / Prisma / PostgreSQL / Redis / SQLite 依赖时自动按需加载，覆盖连接池强制 UTC、受限角色列级权限、事务内 `clock_timestamp()` 双检写租约、Redis Streams `NOGROUP` 容错、并行 SSE 单一汇总结束帧、OAuth 原子消费挑战、反向代理限流隔离及发布脚本防呆。
+- **新增 2 条零误报 L1 静态硬检（`scripts/run_pr_gate.py`）**：`G10_ASYNC_OR_RETURN_PROMISE_EXECUTOR`（`[ERROR]`，拦截 `new Promise(async ...)` 与构造器内直接 `return fn()` 挂死）及 `G11_FLOAT_DECIMAL_SCALING`（`[WARN]`，`--strict-degraded` 下阻断 `Number()/parseFloat() * 10**decimals` 浮点精度丢失）。
+- **全员 85 条历史踩坑原料去重收口（`28 → 44` 条高密度错题）**：合并 6 位团队成员贡献并提炼为 `PM-039`–`PM-054`（并补充完善 `PM-008` 与 `PM-022`），覆盖数值 `0` 被 falsy 吞掉、超时误判失败致重复提交、`A→B→A` 旧异步覆盖、取消信号/轮询重叠/并发扎堆、SSE 提前发结束帧、单点失败熔断与错误写空缓存、高精度定点与单位绑定、预渲染 `noindex`/站点地图分片缓存漂移、React 焦点/登录闪屏、PostgreSQL 时区与列权限、分布式租约/Redis 恢复流、OAuth/代理限流与确定性测试边界。
 
 ### v1.0.0（2026-12-22）
 - **正式升级为 `code-guard` 多栈可扩展底座**：在 `frontend-pr-gate` 基础上升级为全链路防错与错题进化架构，涵盖 `PRE/T0/T1/T2` 自动探栈分级、`<1s` 写中单文件护栏、工作区感知与 Monorepo 隔离的 L1 硬检与用例级单测差集，并全面支持 `.code-guard/` 配置/私坑目录（100% 向下兼容 `.pr-gate/` 与 `pr-gate-allow`）。
