@@ -6,9 +6,9 @@ description: >
   面向全栈/多语言扩展架构的代码全链路防错与渐进式错题进化底座（内置现代前端 React / Vue / Next.js / Svelte / Vite / Webpack / Monorepo + Node.js 后端 / PostgreSQL / Prisma / Redis 切片；其他语言栈按需扩展 stacks/ 切片，避免非目标仓库误触发）。
   覆盖自动探栈分级（PRE/T0/T1/T2）、Pre → Mid（<1s 单文件护栏）→ Post（工作区感知 L1 + 用例级单测差集 + 有界自愈 + 三态浏览器契约 + L2）→ L3（单文件元数据无冲突协作 + 毕业制防臃肿）。
   Use when 准备编写、重构、优化或提交前端或 Node.js 全栈代码/PR，或要求“做好代码规范防嵌套”“用 code-guard / 错题本排查 PR”“沉淀新 Bug 进错题本”时触发。
-version: 1.1.0
+version: 1.1.1
 author: 06666666
-updated_at: 2026-12-22
+updated_at: 2026-12-23
 origin: own
 ---
 

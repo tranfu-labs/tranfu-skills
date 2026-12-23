@@ -79,6 +79,11 @@ python3 <skill>/scripts/add_postmortem.py --audit
 
 ## 更新说明
 
+### v1.1.1（2026-12-23）
+- **收口 PR #334（11 条原料 → 3 张精选卡片，公共库 `44 → 47` 条）**：
+  - 扩充 `references/domains/web3.md`（新增 `@solana/kit` / `@solana/spl-token` 探测及 Solana 交易可写 ATA 安全、Token-2022 `TransferHook` 启用状态校验、V1 `loadedAccountsDataSizeLimit`、WSOL 内部划转与来源归因核验）与 `references/stacks/node-backend.md`（Node ESM 打包 `__filename` 与空闲连接回归）。
+  - 新增 `PM-20261223-solana-tx-...`（`web3`：辅助/多跳 ATA 误拒与死循环重试、未启用 `TransferHook` 误拒、V1 交易数据加载上限）、`PM-20261223-solana-wsol-...`（`web3`：WSOL 内部划转误记支出、`multisigAuthority` 漏标与只读地址误归因）与 `PM-20261223-node-esm-...`（`node-backend`：ESM 打包漏 `__filename` 致空闲后 RPC 超时）；补充完善 `PM-039`（`lamports` 归零）、`PM-041`（切换交易对旧报价）与 `PM-046`（排行榜与明细页估值口径/时点对齐）。
+
 ### v1.1.0（2026-12-22）
 - **新增首个非前端技术栈切片（`references/stacks/node-backend.md`）**：检测到 Express / Fastify / Koa / Hono / NestJS / Prisma / PostgreSQL / Redis / SQLite 依赖时自动按需加载，覆盖连接池强制 UTC、受限角色列级权限、事务内 `clock_timestamp()` 双检写租约、Redis Streams `NOGROUP` 容错、并行 SSE 单一汇总结束帧、OAuth 原子消费挑战、反向代理限流隔离及发布脚本防呆。
 - **新增 2 条零误报 L1 静态硬检（`scripts/run_pr_gate.py`）**：`G10_ASYNC_OR_RETURN_PROMISE_EXECUTOR`（`[ERROR]`，拦截 `new Promise(async ...)` 与构造器内直接 `return fn()` 挂死）及 `G11_FLOAT_DECIMAL_SCALING`（`[WARN]`，`--strict-degraded` 下阻断 `Number()/parseFloat() * 10**decimals` 浮点精度丢失）。

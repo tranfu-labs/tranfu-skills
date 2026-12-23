@@ -9,11 +9,12 @@ cluster: state-data-integrity
 one_liner: "Using truthiness checks like if (balance) or requiring confirmations > 0 drops legitimate numeric 0 updates (leaving stale positive values on screen) and misclassifies finalized receipts with null confirmations as failures."
 file_globs: []
 diff_patterns:
-  - "\\bif\\s*\\(\\s*!?(?:balance|amount|confirmations|qty|quantity|count)\\s*\\)|confirmations\\s*>\\s*0"
+  - "\\bif\\s*\\(\\s*!?(?:balance|amount|lamports|confirmations|qty|quantity|count)\\s*\\)|confirmations\\s*>\\s*0"
 keywords:
   - "falsy"
   - "zero"
   - "balance"
+  - "lamports"
   - "0"
   - "归零"
   - "confirmations"

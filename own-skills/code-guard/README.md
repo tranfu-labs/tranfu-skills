@@ -79,6 +79,11 @@ python3 <skill>/scripts/add_postmortem.py --audit
 
 ## Changelog
 
+### v1.1.1 (2026-12-23)
+- **Solana/Web3 domain pack & Node ESM bundling consolidation (PR #334, 11 raw items → 3 distilled cards, `44 → 47` total)**:
+  - Expanded `references/domains/web3.md` (`@solana/kit` & `@solana/spl-token` detection + Solana TX safety, Token-2022 `TransferHook` config check, V1 `loadedAccountsDataSizeLimit`, WSOL internal wrap & attribution role verification) and `references/stacks/node-backend.md` (ESM bundle `__filename` shim & idle-connection regression).
+  - Added `PM-20261223-solana-tx-...` (`web3`: auxiliary/multi-hop ATA guards, disabled `TransferHook` false-rejection, V1 data limit), `PM-20261223-solana-wsol-...` (`web3`: WSOL internal wrap accounting, `multisigAuthority`, read-only attribution traps), and `PM-20261223-node-esm-...` (`node-backend`: ESM bundle missing `__filename` breaking idle RPC cleanup); enriched `PM-039`, `PM-041`, and `PM-046` (leaderboard vs detail valuation parity).
+
 ### v1.1.0 (2026-12-22)
 - **First non-frontend stack slice (`references/stacks/node-backend.md`)**: Auto-detected on Express/Fastify/Koa/Hono/NestJS/Prisma/PostgreSQL/Redis/SQLite projects, covering UTC DB connection pools, restricted-role column grants, in-transaction `clock_timestamp()` lease re-checks, Redis Streams `NOGROUP` isolation, parallel SSE end-frame coordination, OAuth atomic challenge consumption, reverse-proxy rate-limit isolation, and release-script guards.
 - **2 new zero-FP L1 static gates (`scripts/run_pr_gate.py`)**: Added `G10_ASYNC_OR_RETURN_PROMISE_EXECUTOR` (`[ERROR]`, blocks `new Promise(async ...)` and direct `return call()` inside `new Promise` executors) and `G11_FLOAT_DECIMAL_SCALING` (`[WARN]`, strict-blocking on `Number()/parseFloat() * 10**decimals` precision loss).

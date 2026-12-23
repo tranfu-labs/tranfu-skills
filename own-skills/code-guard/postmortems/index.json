@@ -906,12 +906,13 @@
       "one_liner": "Using truthiness checks like if (balance) or requiring confirmations > 0 drops legitimate numeric 0 updates (leaving stale positive values on screen) and misclassifies finalized receipts with null confirmations as failures.",
       "file_globs": [],
       "diff_patterns": [
-        "\\bif\\s*\\(\\s*!?(?:balance|amount|confirmations|qty|quantity|count)\\s*\\)|confirmations\\s*>\\s*0"
+        "\\bif\\s*\\(\\s*!?(?:balance|amount|lamports|confirmations|qty|quantity|count)\\s*\\)|confirmations\\s*>\\s*0"
       ],
       "keywords": [
         "falsy",
         "zero",
         "balance",
+        "lamports",
         "0",
         "归零",
         "confirmations",
@@ -973,6 +974,7 @@
         "ABA",
         "stale response",
         "account switch",
+        "swap quote",
         "re-import",
         "generation",
         "epoch",
@@ -1130,6 +1132,8 @@
         "currency label",
         "micro-unit",
         "batch byte overflow",
+        "leaderboard valuation",
+        "price snapshot",
         "高精度",
         "定点数"
       ],
@@ -1420,6 +1424,99 @@
       "l1_check": "Temp-repo stage/unstage guard test, pty pre-buffered Enter test, proxy/403 no-retry test, and live image digest + health lock check",
       "doc": "cases/side-effects/PM-054-release-script-staging-stdin-proxy-and-lock.md",
       "created_at": "2026-12-22"
+    },
+    {
+      "id": "PM-20261223-node-esm-bundle-filename-and-idle-rpc-timeout",
+      "domain": "build-cache-assets",
+      "severity": "P1",
+      "scope": "stack",
+      "stack_tags": [
+        "node-backend"
+      ],
+      "status": "active",
+      "cluster": "node-esm-bundling",
+      "one_liner": "Bundling a Node.js service as ESM without shimming __filename breaks CJS native-addon fallback paths, leaves global error/stack handlers unrestored, and silently causes RPC timeouts after process idle periods.",
+      "file_globs": [],
+      "diff_patterns": [
+        "fileURLToPath|__filename|__dirname|format:\\s*['\\\"]esm['\\\"]"
+      ],
+      "keywords": [
+        "ESM",
+        "bundle",
+        "__filename",
+        "__dirname",
+        "native addon",
+        "idle timeout",
+        "Node.js",
+        "RPC timeout",
+        "fileURLToPath",
+        "空闲超时"
+      ],
+      "l1_check": "Regression test executing the built production ESM bundle in one process across initial query -> idle wait -> follow-up query",
+      "doc": "cases/build-cache-assets/PM-20261223-node-esm-bundle-filename-and-idle-rpc-timeout.md",
+      "created_at": "2026-12-23"
+    },
+    {
+      "id": "PM-20261223-solana-tx-accounts-token2022-and-v1-data-limit",
+      "domain": "side-effects",
+      "severity": "P0",
+      "scope": "stack",
+      "stack_tags": [
+        "web3"
+      ],
+      "status": "active",
+      "cluster": "solana-tx-safety",
+      "one_liner": "Solana swap/sell executors fail or loop when undeclared auxiliary/multi-hop writable ATAs trip pre-sign guards, when Token-2022 TransferHook is rejected by extension name without checking programId, or when V1 versioned transactions omit loadedAccountsDataSizeLimit.",
+      "file_globs": [],
+      "diff_patterns": [
+        "TransferHook|loadedAccountsDataSizeLimit|getAssociatedTokenAddress|sharedAccounts|Token-2022"
+      ],
+      "keywords": [
+        "solana",
+        "ATA",
+        "writable account",
+        "multi-hop",
+        "sharedAccounts",
+        "Token-2022",
+        "TransferHook",
+        "V1 transaction",
+        "loadedAccountsDataSizeLimit",
+        "RPC simulation"
+      ],
+      "l1_check": "Buy-then-sell ATA replay, direct vs multi-hop writable-account diff, 3-state TransferHook unit test, and V1 RPC simulation loaded-bytes assertion",
+      "doc": "cases/side-effects/PM-20261223-solana-tx-accounts-token2022-and-v1-data-limit.md",
+      "created_at": "2026-12-23"
+    },
+    {
+      "id": "PM-20261223-solana-wsol-accounting-and-attribution-roles",
+      "domain": "state-ui",
+      "severity": "P1",
+      "scope": "stack",
+      "stack_tags": [
+        "web3"
+      ],
+      "status": "active",
+      "cluster": "solana-accounting",
+      "one_liner": "Solana balance monitors and trade indexers misclassify own-WSOL wraps as external spend, miss sponsored trades using multisigAuthority, or misattribute swaps from mere read-only account references.",
+      "file_globs": [],
+      "diff_patterns": [
+        "SyncNative|CloseAccount|multisigAuthority|WSOL|feePayer"
+      ],
+      "keywords": [
+        "solana",
+        "WSOL",
+        "SyncNative",
+        "CloseAccount",
+        "multisigAuthority",
+        "attribution",
+        "read-only account",
+        "SPL Token",
+        "balance reconciliation",
+        "Memo"
+      ],
+      "l1_check": "Replay tests for WSOL wrap/close (plus third-party refund negative case), authority vs multisigAuthority sole-signer matching, and read-only/zero-transfer attribution counterexamples",
+      "doc": "cases/state-ui/PM-20261223-solana-wsol-accounting-and-attribution-roles.md",
+      "created_at": "2026-12-23"
     }
   ]
 }
