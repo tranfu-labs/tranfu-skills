@@ -14,6 +14,7 @@ keywords:
   - "ABA"
   - "stale response"
   - "account switch"
+  - "swap quote"
   - "re-import"
   - "generation"
   - "epoch"

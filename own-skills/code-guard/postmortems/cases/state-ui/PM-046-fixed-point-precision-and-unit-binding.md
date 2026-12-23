@@ -21,6 +21,8 @@ keywords:
   - "currency label"
   - "micro-unit"
   - "batch byte overflow"
+  - "leaderboard valuation"
+  - "price snapshot"
   - "高精度"
   - "定点数"
 l1_check: "run_pr_gate.py:G11_FLOAT_DECIMAL_SCALING + boundary unit tests for >2^53-1 decimal strings, balance < fee clamp, missing quote unit display, and serialized batch byte limit"
@@ -38,6 +40,6 @@ created_at: "2026-12-22"
 - **Fix Pattern**:
   1. Parse decimal strings strictly by string splitting + right-padding to `decimals` and converting directly to `BigInt` (guarded by `G11_FLOAT_DECIMAL_SCALING`).
   2. Compute `maxAvailable = balance > fee ? balance - fee : 0n` in base units and block zero submission.
-  3. Bind amount, unit, and quote provenance in one typed object (show raw unit or unknown when quote is missing; never fabricate historical cost with spot prices; convert micro-units once at the API boundary).
+  3. Bind amount, unit, and quote provenance in one typed object (show raw unit or unknown when quote is missing; never fabricate historical cost with spot prices; convert micro-units once at the API boundary). Keep leaderboard aggregations and detail views aligned on sample window, valuation coverage, and price-snapshot timestamp (explicitly distinguishing valued, estimated, and unpriced records).
   4. Preserve batch boundaries, validate serialized byte lengths, and fall back to sequential signing when batch limits are exceeded.
 - **Automated Gate**: `run_pr_gate.py:G11_FLOAT_DECIMAL_SCALING` + unit tests for `100000000.000000001` (9 decimals), `balance = fee - 1 / fee / fee + 1`, missing quote, micro-unit conversion, and max serialized byte boundary.
