@@ -1,5 +1,5 @@
 ---
-description: 面向全栈/多语言扩展架构的代码全链路防错与渐进式错题进化守卫（内置现代前端全栈 React / Vue / Next.js / Svelte / Vite / Webpack / Monorepo + Node.js 后端 / PostgreSQL / Prisma / Redis 切片）。覆盖写前自动探栈分级（PRE/T0/T1/T2）、写中 <1s 单文件护栏、写后工作区感知 L1 硬检与用例级单测差集、O(1) 按需 Top-K 错题召回，以及基于单文件 YAML 元数据的多人无冲突错题协作飞轮。
+description: 面向全栈/多语言扩展架构的代码全链路防错与渐进式错题进化守卫（内置现代前端全栈 React / Vue / Next.js / Svelte / Vite / Webpack / Monorepo + Node.js 后端 / PostgreSQL / Prisma / Redis 切片）。覆盖双模入口（Mode A 本地推前自检 / Mode B 只读 PR 深度审计）、写前自动探栈分级（PRE/T0/T1/T2）、写中 <1s 单文件护栏、写后工作区感知 L1 硬检与声明式只读外部探针、零上下文分片 L2 红队、用例级单测差集，以及基于单文件 YAML 元数据的多人无冲突错题协作飞轮。
 prompt_examples:
   - scene: 写代码前自动探栈定级、查相关历史坑并按浅嵌套规范重构
     prompt: 使用 $code-guard 先做写前探栈与 Top-3 错题预警，控制新增代码嵌套 <= 3 层、补齐异步错误边界，并在提 PR 前通过全部 L1 硬检与用例级单测差集。
@@ -17,7 +17,7 @@ prompt_examples:
 
 1. **Pre · 写前自动探栈与分级预警（`scripts/detect_stack.py`）**：写代码前自动探测技术栈、包管理器、Monorepo 子包与客观风险档位（`PRE / T0 / T1 / T2`），按需加载 [`references/core-universal.md`](references/core-universal.md) 与命中规范包，并召回 Top-3 历史错题。
 2. **Mid · `<1s` 写中单文件护栏（`scripts/run_pr_gate.py --mid --file <path>`）**：常规编码静默；仅在删本地静态 `import`、新增懒加载/动态 `import()`/定时器、函数超 50 行或嵌套超 3 层、替换静态图或改敏感入口时快速提示。
-3. **Post · 工作区感知 L1 硬检与用例级单测差集（`scripts/run_pr_gate.py`、`scripts/diff_full_tests.py`）**：默认合并未提交与未追踪改动（干净仓回退 `base...HEAD`）；自动执行 `check:*` / `lint` / `typecheck` / `vue-tsc` / `svelte-check` / `tsc -p <ref>`（缺编译器报降级绝不假绿）；基于临时 `git worktree` 做全量 Vitest/Jest 用例级差集比对；T2 改动配套 8 条 L2 红队清单与三态浏览器验收契约。
+3. **Post · 双模 L1 硬检、声明式只读探针与零上下文分片 L2（`scripts/run_pr_gate.py`、`scripts/readonly_probe.py`、`scripts/diff_full_tests.py`）**：同时支持 **Mode A**（本地工作区感知自检、2 轮有界自愈、大 PR 转绿后 `--since-reviewed` 增量复推）与 **Mode B**（`--audit-mode --no-worktree` 只读 PR 审计，全链路 `RepoReader` 锁定 `<head_sha>` 零脏盘泄漏与 `<untrusted_pr_content>` 防提示词注入）；新增 `G12`–`G15` 提醒门禁、100% 领域无关防 SSRF 只读探针（`rpc|head|get`）、全量用例级单测差集，以及按需懒加载的分片红队协议（`references/l2-pr-audit.md` 与 Mode B 专属 `references/l2-report-template.md`）。
 4. **L3 · 单文件元数据无冲突协作与毕业制防臃肿（`scripts/add_postmortem.py`）**：每条错题元数据直接存储在各自 `.md` 顶部 YAML frontmatter 中；多人并行向共享库提 PR 时使用 `--id date` 生成碰撞免疫 ID（`PM-YYYYMMDD-<slug>`），合并前跑 `--rebuild-index` 确定性重建 `index.json` 彻底消除合并冲突；已固化为 `[ERROR]` 级 L1 门禁的错题毕业标 `compiled_to_l1` 移出日常检索；项目私坑写入 `<repo>/.code-guard/postmortems/`（向下兼容 `.pr-gate/`）。
 
 ### 团队无冲突贡献错题 PR 流程
@@ -78,6 +78,16 @@ python3 <skill>/scripts/add_postmortem.py --audit
 - 暗色/弱网渲染仍需结合本地构建与浏览器三态实测。
 
 ## 更新说明
+
+### v1.2.0（2026-12-28）
+- **升级双模统一架构（Mode A 本地推前自检 + Mode B `--audit-mode --no-worktree` 只读 PR 深度审计）**：
+  - Mode B 通过强绑定 `RepoReader(..., audit_mode=True)` 封口全部 15 处读盘入口（工作区 0 修改、本地 `.git/code-guard-*` 状态 0 信任、缺 SHA 或互斥参数 exit 2、PR 描述与评论入 `<untrusted_pr_content>` 防注入）。
+  - 校准低负担分层路由：新增 `T2_LITE`（敏感小修/轻搬目录单审）、`T2_TARGETED`（`non_ui_logic_loc > 400` 单审、`>300L` 扩整 PR、配置白名单防篡改独立通道）、`-M95%` 纯搬目录降级，以及 Mode A 同分支 `--since-reviewed` 增量复推与 `--trial-log` 灰度计数。
+- **严格无环底座（`_lib/diff_utils.py`、`_lib/audit_plan.py`）与 4 条非阻断提醒门禁（`G12`–`G15`）**：
+  - `G12_SINGLE_FILE_BLOAT`（永久非阻断、不升格、不强拆单底座 PR）、`G13_FORBIDDEN_WIRE_METHOD`（100% 声明式线缆方法名检测）、`G14_EXTERNAL_FETCH_NO_REDIRECT`（`G14a` SSRF/禁跳转 + `G14b` `credentials:'omit'`，支持 `typeof fetch` 依赖注入别名与 `first_party_api_hosts` 收紧）、`G15_TEST_SILENT_RETURN_GUARD`（双词法管线 `_iter_test_blocks` 拦早退空跑、恒真伪断言与纯条件断言）。
+- **100% 领域无关只读外部探针（`scripts/readonly_probe.py`）**：声明式支持 `rpc|head|get` 三模式、Python 3.9 安全 IPv4/IPv6/NAT64 SSRF 防护、Mode B 全三模式未知外链 `UNTRUSTED_PROBE_URL` 0 发包、私有接口 `401/403` 诚实 `PROBE_AUTH_REQUIRED` 降级、企业代理 `system_allowlist` 白名单及 `--record-manual-proof` 24h 本地落盘证明。
+- **按需懒加载零上下文分片 L2 与切片增强**：新增 `references/l2-pr-audit.md`（55L，含 `>300L` 100% Hunk 并集不变量、六级验证阶梯、零冲突三类放行表与按生产改动分级复核）与 Mode B 专属 `references/l2-report-template.md`（59L，12 章可转飞书报告 + ≤10 行白话结论 + 可复制评论骨架）；更新 `core-universal.md`、`domains/web3.md`（三通道声明式嗅探 + 5 大资金铁律）、`stacks/node-backend.md`、`stacks/testing.md`；新增 `match_postmortems.py --shard A|B|C|all` 带 `fix_hint` 投喂与 22 项纯标准库单测（`tests/test_code_guard_v12.py`）。
+- **新增 2 张彻底脱敏的跨项目精选错题卡（公共库 `47 → 49` 条）**：收录 `PM-20261224-solana-rpc-wire-method-genesis-and-ata`（`web3`：原始 JSON-RPC 线缆方法名、代理 `getGenesisHash` 实网核验与主 ATA 推导校验）与 `PM-20261224-offchain-fetch-manual-redirect-and-image-ssrf`（`universal`：链下/外链 `redirect:'manual'`/`credentials:'omit'` 与图片 URL SSRF 加固）。
 
 ### v1.1.1（2026-12-23）
 - **收口 PR #334（11 条原料 → 3 张精选卡片，公共库 `44 → 47` 条）**：

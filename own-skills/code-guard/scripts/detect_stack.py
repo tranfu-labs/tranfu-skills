@@ -34,8 +34,47 @@ from _lib.config import (  # noqa: E402, F401
     discover_domain_packs,
     read_config_error_boundary_components,
     read_config_extra_stack_tags,
+    read_config_generated_globs,
     read_config_irreversible_calls,
     read_config_lazy_helpers,
+)
+from _lib.diff_utils import (  # noqa: E402, F401
+    APP_ENTRY_PATH_RE,
+    AUTH_PAYMENT_PATH_RE,
+    AUTH_POLICY_PATH_RE,
+    BUILD_CONFIG_PATH_RE,
+    BUNDLER_OR_ASSET_FILE_RE,
+    DB_MIGRATION_PATH_RE,
+    FRONTEND_API_CLIENT_EXCL_RE,
+    GENERATED_FILE_RE,
+    I18N_INIT_PATH_RE,
+    JSX_TEXT_BETWEEN_TAGS_RE,
+    NON_UI_LOGIC_DIR_RE,
+    NON_UI_STEM_RE,
+    PURE_CSS_PROP_LINE_RE,
+    PURE_PLAIN_TEXT_LINE_RE,
+    ROUTER_PATH_RE,
+    SENSITIVE_PATH_RE,
+    SERVER_HANDLER_PATH_RE,
+    STATIC_JSX_TAG_NO_EXPR_RE,
+    STYLE_FILE_RE,
+    UI_COMPONENT_EXTS,
+    UI_DISABLED_PROP_RE,
+    UI_LOGIC_FORBIDDEN_PASS2_RE,
+    UI_LOGIC_FORBIDDEN_RE,
+    UI_SAFE_ATTR_STR_RE,
+    UI_URL_OR_AUTH_STR_RE,
+    _is_auth_payment_ui_component_only,
+    _is_micro_copy_or_style_only_chunk,
+    _is_pure_ui_text_or_css_line,
+    _mask_ui_copy_and_style,
+    collect_clean_added_code,
+    collect_clean_modified_code,
+    compute_non_ui_logic_loc,
+    detect_ui_micro_edit_files,
+    is_generated_file,
+    parse_diff_by_file,
+    split_diff_chunks_by_file,
 )
 from _lib.git_env import (  # noqa: E402, F401
     BINARY_EXTS,
@@ -46,6 +85,7 @@ from _lib.git_env import (  # noqa: E402, F401
     LOCKFILE_BASENAMES,
     STYLE_EXTS,
     TEXT_SCAN_EXTS,
+    RepoReader,
     _collect_workspace_packages,
     _find_workspace_package_jsons,
     _has_origin_remote_refs,
@@ -68,6 +108,7 @@ from _lib.git_env import (  # noqa: E402, F401
     git_ref_sha,
     git_run,
     is_git_repo,
+    is_internal_config_path,
     is_internal_gate_path,
     is_lockfile_path,
     is_test_file,
@@ -110,50 +151,7 @@ from _lib.js_lexer import (  # noqa: E402, F401
     strip_jsonc_comments,
 )
 
-APP_ENTRY_PATH_RE = re.compile(
-    r"^(?:(?:apps|packages|libs|web)/[^/]+/)?"
-    r"(?:(?:src|public)/)?(?:index\.html|(?:index|main|entry|App|app|application)\.(?:[cm]?[jt]sx?|vue|svelte))$|"
-    r"^(?:(?:apps|packages|libs|web)/[^/]+/)?(?:src/)?(?:app/(?:layout|error|global-error)\.[jt]sx?|pages/_(?:app|document)\.[jt]sx?)$"
-)
-
-ROUTER_PATH_RE = re.compile(
-    r"(?:^|/)(?:router|routes)(?:/|\.[cm]?[jt]sx?$)",
-    re.IGNORECASE,
-)
-
-BUILD_CONFIG_PATH_RE = re.compile(
-    r"(?:^|/)(?:package\.json|_headers|vercel\.json|netlify\.toml|tsconfig[^/]*\.json|angular\.json|"
-    r"(?:vite|webpack|rspack|rsbuild|esbuild|next|nuxt|craco|config-overrides|vitest|jest)\.config\.[^/]+)$",
-    re.IGNORECASE,
-)
-
-AUTH_PAYMENT_PATH_RE = re.compile(
-    r"^(?!.*(?:^|/)(?:locales?|translations?|messages|docs?)/)"
-    r"(?!.*\.(?:json|ya?ml|md|mdx|txt|css|less|scss|sass|styl|svg|png|jpe?g|gif|webp|avif|ico)$)"
-    r".*(?:auth(?!or(?!iz))|payment|checkout|billing|wallet|login|oauth)",
-    re.IGNORECASE,
-)
-
-I18N_INIT_PATH_RE = re.compile(
-    r"(?:^|/)i18n(?:/(?:index|config|init|setup|loader|provider)[^/]*\.[cm]?[jt]sx?|\.[cm]?[jt]sx?)$",
-    re.IGNORECASE,
-)
-
-# Narrowed sensitive paths: app/sub-package root entrypoints + explicit router/auth/payment/build/deploy/i18n-init configs.
-SENSITIVE_PATH_RE = re.compile(
-    "(?:"
-    + APP_ENTRY_PATH_RE.pattern
-    + ")|(?:"
-    + ROUTER_PATH_RE.pattern
-    + ")|(?:"
-    + BUILD_CONFIG_PATH_RE.pattern
-    + ")|(?:"
-    + AUTH_PAYMENT_PATH_RE.pattern
-    + ")|(?:"
-    + I18N_INIT_PATH_RE.pattern
-    + ")",
-    re.IGNORECASE,
-)
+# Path regexes and UI micro-edit guards are defined in `_lib/diff_utils.py` and re-exported above.
 
 HIGH_RISK_DIFF_RE = {
     "timer_added": re.compile(
@@ -240,58 +238,53 @@ PRE_STOPWORDS = {
     "ts", "jsx", "js", "vue", "svelte", "css", "scss", "json", "file", "files", "code",
 }
 
-UI_COMPONENT_EXTS = {".tsx", ".jsx", ".vue", ".svelte"}
-NON_UI_LOGIC_DIR_RE = re.compile(
-    r"(?:^|/)(?:api|apis|services?|stores?|hooks?|middlewares?|guards?|utils?|libs?|server|actions|providers?|contexts?|sdk|requests?|models?|controllers?)/",
-    re.IGNORECASE,
-)
-NON_UI_STEM_RE = re.compile(
-    r"^(?:use[A-Z]|with[A-Z]|.*(?:Provider|Context|Guard|Middleware|Router|Service|Client|Store|Hook|Api|Manager|Handler))$",
-)
-UI_SAFE_ATTR_STR_RE = re.compile(
-    r"""\b(className|class|style|title|placeholder|aria-label|aria-describedby|alt|label|helperText|data-testid)\s*=\s*(?:"[^"\n]*"|'[^'\n]*')"""
-)
-JSX_TEXT_BETWEEN_TAGS_RE = re.compile(r">([^<>{}\n]+)<")
-UI_LOGIC_FORBIDDEN_RE = re.compile(
-    r"(?:\b(?:import|export|fetch|axios|XMLHttpRequest|WebSocket|localStorage|sessionStorage|cookie|"
-    r"document\.|window\.|location\.|navigate|router|redirect|"
-    r"useEffect|useLayoutEffect|useState|useReducer|useContext|useCallback|useMemo|"
-    r"watch|watchEffect|computed|reactive|async|await|Promise|setTimeout|setInterval|"
-    r"try|catch|throw|if|switch|for|while)\b|(?<![.\w$])\$(?:effect|state|derived)\b|"
-    r"return\s+null\b|https?://|/(?:api|auth|login|oauth|pay|payment|checkout|billing)\b|Bearer\s+)",
-    re.IGNORECASE,
-)
-PURE_CSS_PROP_LINE_RE = re.compile(r"^[a-zA-Z-]+\s*:\s*[^;{}]+;?\s*$")
-PURE_PLAIN_TEXT_LINE_RE = re.compile(r"^[^<>{}()=;]+$")
-STATIC_JSX_TAG_NO_EXPR_RE = re.compile(r"^<[^<>{}]+>$")
-
-BUNDLER_OR_ASSET_FILE_RE = re.compile(
-    r"(?:(?:^|/)(?:(?:vite|next|nuxt|rspack|rsbuild|rollup|esbuild|craco)\.config\.[^/]+|"
-    r"(?:webpack|config-overrides)\.[^/]+|"
-    r"tsconfig[^/]*\.json|package\.json|_headers|vercel\.json|netlify\.toml|[^/]*\.html)$|"
-    r"\.(?:webp|avif|png|gif|jpe?g|svg|ico|woff2?|ttf|eot)$)",
-    re.IGNORECASE,
-)
-STYLE_FILE_RE = re.compile(r"\.(?:css|less|scss|sass|styl|pcss|postcss)$", re.IGNORECASE)
+def _match_domain_keywords(text: str, keywords: Sequence[str]) -> List[str]:
+    if not text or not keywords:
+        return []
+    low = text.lower()
+    hits: List[str] = []
+    for kw in keywords:
+        k = str(kw).strip().lower()
+        if not k:
+            continue
+        pat = rf"(?<![a-z0-9_]){re.escape(k)}(?![a-z0-9_])"
+        if re.search(pat, low):
+            hits.append(k)
+    return hits
 
 
 def detect_repo_stack(
     repo: Path,
-    skill_root: Path = SKILL_ROOT,
+    skill_root: Optional[Path] = None,
     scope_files: Optional[Sequence[str]] = None,
+    *,
+    reader: Optional[RepoReader] = None,
+    ref: Optional[str] = None,
+    diff_text: Optional[str] = None,
+    clean_added_code: Optional[str] = None,
+    clean_modified_code: Optional[str] = None,
 ) -> Dict[str, object]:
-    """Detect frameworks, bundlers, test runner, monorepo structure, and domain packs."""
-    packages = _collect_workspace_packages(repo)
-    pm = detect_package_manager(repo)
+    """Detect frameworks, bundlers, test runner, monorepo structure, and 3-channel domain packs."""
+    eff_skill_root = skill_root if skill_root is not None else SKILL_ROOT
+    use_r = reader is not None and (reader.audit_mode or (ref is not None and ref != "WORKTREE"))
+    packages = _collect_workspace_packages(repo, reader=reader, ref=ref)
+    pm = detect_package_manager(repo, reader=reader, ref=ref)
 
     all_deps: Set[str] = set()
     for p in packages:
         all_deps.update(str(d) for d in (p.get("deps") or []))
 
+    if use_r and reader is not None:
+        has_pnpm_ws = reader.exists("pnpm-workspace.yaml", ref)
+        root_pkg_data = reader.read_json("package.json", ref)
+    else:
+        has_pnpm_ws = (repo / "pnpm-workspace.yaml").is_file()
+        root_pkg_data = _read_json_safe(repo / "package.json")
+
     is_monorepo = (
         len(packages) > 1
-        or (repo / "pnpm-workspace.yaml").is_file()
-        or bool(_read_json_safe(repo / "package.json").get("workspaces"))
+        or has_pnpm_ws
+        or bool(root_pkg_data.get("workspaces"))
     )
 
     root_pkgs = [p for p in packages if p["rel_dir"] == "."]
@@ -328,16 +321,28 @@ def detect_repo_stack(
 
     def _has_config(prefix: str, pkgs_to_scan: Sequence[Dict[str, object]]) -> bool:
         for p_info in pkgs_to_scan or [{"rel_dir": "."}]:
-            d = repo if p_info["rel_dir"] == "." else (repo / str(p_info["rel_dir"]))
-            if any(d.glob(f"{prefix}.*")):
-                return True
+            rd = str(p_info["rel_dir"])
+            if use_r and reader is not None:
+                pat = f"{prefix}.*" if rd in ("", ".") else f"{rd}/{prefix}.*"
+                if reader.glob_paths(pat, ref):
+                    return True
+            else:
+                d = repo if rd in ("", ".") else (repo / rd)
+                if any(d.glob(f"{prefix}.*")):
+                    return True
         return False
 
     def _has_file(rel_name: str, pkgs_to_scan: Sequence[Dict[str, object]]) -> bool:
         for p_info in pkgs_to_scan or [{"rel_dir": "."}]:
-            d = repo if p_info["rel_dir"] == "." else (repo / str(p_info["rel_dir"]))
-            if (d / rel_name).is_file():
-                return True
+            rd = str(p_info["rel_dir"])
+            if use_r and reader is not None:
+                target = rel_name if rd in ("", ".") else f"{rd}/{rel_name}"
+                if reader.exists(target, ref):
+                    return True
+            else:
+                d = repo if rd in ("", ".") else (repo / rd)
+                if (d / rel_name).is_file():
+                    return True
         return False
 
     fw_deps = active_deps if is_subpkg_scoped else all_deps
@@ -430,32 +435,71 @@ def detect_repo_stack(
                     tags.add("react")
         else:
             for ext, tag in ((".vue", "vue"), (".svelte", "svelte"), (".tsx", "react"), (".jsx", "react")):
-                if any(True for _ in repo.glob(f"src/**/*{ext}")):
+                if use_r and reader is not None:
+                    if reader.glob_paths(f"src/**/*{ext}", ref):
+                        tags.add(tag)
+                elif any(True for _ in repo.glob(f"src/**/*{ext}")):
                     tags.add(tag)
     if "typescript" not in tags:
         if is_subpkg_scoped:
             if any(Path(sf).suffix.lower() in (".ts", ".tsx") for sf in clean_scope_files):
                 tags.add("typescript")
+        elif use_r and reader is not None:
+            if reader.glob_paths("src/**/*.ts", ref) or reader.glob_paths("src/**/*.tsx", ref):
+                tags.add("typescript")
         elif any(True for _ in repo.glob("src/**/*.ts")) or any(True for _ in repo.glob("src/**/*.tsx")):
             tags.add("typescript")
 
+    # 3-channel declarative domain sniffing:
+    # Channel 1: package.json deps (source="deps"; NEVER escalates T2_TARGETED!)
+    # Channel 2: comment-stripped modified code keywords (source="modified_file_keywords"; >=1 strong OR >=2 regular)
+    # Channel 3: repo config extra_stack_tags
     matched_domains: List[Dict[str, object]] = []
+    diff_matched_domains: List[str] = []
     irreversible_calls: List[str] = []
     domain_deps = active_deps if is_subpkg_scoped else all_deps
-    for dpack in discover_domain_packs(skill_root):
-        dep_list = [str(d) for d in dpack.get("detect_deps", [])]
-        if any(dep in domain_deps for dep in dep_list):
-            tags.add(str(dpack["domain"]))
-            matched_domains.append({
-                "domain": dpack["domain"],
-                "pack_path": dpack["pack_path"],
-            })
-            irreversible_calls.extend(str(c) for c in dpack.get("irreversible_calls", []))
+    kw_corpus = "\n".join(x for x in (clean_modified_code, clean_added_code) if x)
+    if not kw_corpus and diff_text:
+        kw_corpus = strip_comments_only(diff_text)
 
     cfg_pkg_dirs = [str(p["rel_dir"]) for p in scoped_pkgs if str(p.get("rel_dir", ".")) != "."]
-    tags.update(read_config_extra_stack_tags(repo, cfg_pkg_dirs))
-    irreversible_calls.extend(read_config_irreversible_calls(repo, cfg_pkg_dirs))
-    error_boundary_components = read_config_error_boundary_components(repo, cfg_pkg_dirs)
+    extra_cfg_tags = read_config_extra_stack_tags(repo, cfg_pkg_dirs, reader=reader, ref=ref)
+
+    for dpack in discover_domain_packs(eff_skill_root):
+        dom = str(dpack["domain"])
+        dep_list = [str(d) for d in (dpack.get("detect_deps") or [])]
+        dep_hits = [dep for dep in dep_list if dep in domain_deps]
+
+        strong_kws = [str(k) for k in (dpack.get("detect_strong_keywords") or [])]
+        reg_kws = [str(k) for k in (dpack.get("detect_keywords") or [])]
+        strong_hits = _match_domain_keywords(kw_corpus, strong_kws)
+        reg_hits = _match_domain_keywords(kw_corpus, reg_kws)
+        kw_triggered = bool(strong_hits) or (len(set(reg_hits)) >= 2)
+        cfg_triggered = dom in extra_cfg_tags
+
+        if kw_triggered:
+            tags.add(dom)
+            diff_matched_domains.append(dom)
+            matched_domains.append({
+                "domain": dom,
+                "pack_path": dpack["pack_path"],
+                "source": "modified_file_keywords",
+                "hits": sorted(set(strong_hits + reg_hits))[:6],
+            })
+            irreversible_calls.extend(str(c) for c in (dpack.get("irreversible_calls") or []))
+        elif dep_hits or cfg_triggered:
+            tags.add(dom)
+            matched_domains.append({
+                "domain": dom,
+                "pack_path": dpack["pack_path"],
+                "source": "deps" if dep_hits else "config",
+                "hits": dep_hits[:6] if dep_hits else [dom],
+            })
+            irreversible_calls.extend(str(c) for c in (dpack.get("irreversible_calls") or []))
+
+    tags.update(extra_cfg_tags)
+    irreversible_calls.extend(read_config_irreversible_calls(repo, cfg_pkg_dirs, reader=reader, ref=ref))
+    error_boundary_components = read_config_error_boundary_components(repo, cfg_pkg_dirs, reader=reader, ref=ref)
 
     primary_scripts = scoped_pkgs[0]["scripts"] if (is_subpkg_scoped and scoped_pkgs) else (packages[0]["scripts"] if packages else {})
     test_script = str(primary_scripts.get("test") or primary_scripts.get("test:unit") or "") if isinstance(primary_scripts, dict) else ""
@@ -480,6 +524,7 @@ def detect_repo_stack(
         "scoped_packages": scoped_sub_dirs,
         "stack_tags": sorted(tags),
         "matched_domains": matched_domains,
+        "diff_matched_domains": sorted(set(diff_matched_domains)),
         "irreversible_calls": sorted(set(irreversible_calls)),
         "error_boundary_components": error_boundary_components,
         "test_runner": test_runner,
@@ -501,8 +546,11 @@ def _resolve_local_module_quick(
     base_ref: Optional[str],
     cache: Dict[str, Optional[str]],
     aliases: Optional[Sequence[Tuple[str, str, str]]] = None,
+    *,
+    reader: Optional[RepoReader] = None,
+    audit_mode: bool = False,
 ) -> Optional[str]:
-    read_fn = _make_cached_module_reader(repo, base_ref, cache)
+    read_fn = _make_cached_module_reader(repo, base_ref, cache, reader=reader, audit_mode=audit_mode)
     return resolve_local_module(importer_rel, spec, lambda cand: read_fn(cand) is not None, aliases=aliases)
 
 
@@ -513,8 +561,11 @@ def _module_has_top_level_side_effect(
     cache: Dict[str, Optional[str]],
     aliases: Optional[Sequence[Tuple[str, str, str]]] = None,
     max_depth: int = 4,
+    *,
+    reader: Optional[RepoReader] = None,
+    audit_mode: bool = False,
 ) -> bool:
-    read_fn = _make_cached_module_reader(repo, base_ref, cache)
+    read_fn = _make_cached_module_reader(repo, base_ref, cache, reader=reader, audit_mode=audit_mode)
     return bool(scan_transitive_side_effects_with_reader(start_rel, read_fn, aliases=aliases, max_depth=max_depth))
 
 
@@ -584,9 +635,16 @@ def _detect_export_signature_changed(diff_text: str) -> bool:
     return False
 
 
-def _detect_code_splitting_in_diff(diff_text: str, repo: Optional[Path] = None) -> bool:
+def _detect_code_splitting_in_diff(
+    diff_text: str,
+    repo: Optional[Path] = None,
+    *,
+    reader: Optional[RepoReader] = None,
+    cur_ref: Optional[str] = None,
+    audit_mode: bool = False,
+) -> bool:
     """Detect genuine code splitting / dynamic import in added diff lines."""
-    extra_lazy_helpers = read_config_lazy_helpers(repo) if repo is not None else []
+    extra_lazy_helpers = read_config_lazy_helpers(repo, reader=reader, ref=cur_ref) if repo is not None else []
     extra_helper_pat = (
         "|" + "|".join(rf"(?<![.\w$]){re.escape(h)}\s*\(" for h in extra_lazy_helpers)
         if extra_lazy_helpers
@@ -636,7 +694,10 @@ def _detect_code_splitting_in_diff(diff_text: str, repo: Optional[Path] = None) 
 
         file_text = ""
         if repo is not None and rel_path:
-            file_text = _read_module_text(repo, rel_path, None) or ""
+            if reader is not None:
+                file_text = _read_module_text(repo, rel_path, cur_ref, reader=reader, audit_mode=audit_mode) or ""
+            else:
+                file_text = _read_module_text(repo, rel_path, cur_ref if audit_mode else None, audit_mode=audit_mode) or ""
         context_clean = strip_comments_only(file_text) if file_text else strip_comments_only("\n".join(non_removed_lines))
         react_lazy_idents = extract_react_lazy_idents(context_clean)
 
@@ -658,11 +719,15 @@ def _detect_risky_deleted_imports(
     repo: Optional[Path] = None,
     base_ref: Optional[str] = None,
     cur_ref: Optional[str] = "WORKTREE",
+    *,
+    reader: Optional[RepoReader] = None,
+    audit_mode: bool = False,
 ) -> bool:
     """Detect removed non-type static imports that actually drop top-level side effects."""
     file_chunks = re.split(r"(?=^diff --git )", diff_text, flags=re.MULTILINE)
     mod_cache: Dict[str, Optional[str]] = {}
-    aliases = load_tsconfig_path_aliases(repo) if repo is not None else []
+    aliases = load_tsconfig_path_aliases(repo, reader=reader, ref=cur_ref) if repo is not None else []
+    eff_audit = audit_mode or (reader is not None and reader.audit_mode)
     for chunk in file_chunks:
         if not chunk.strip():
             continue
@@ -680,9 +745,13 @@ def _detect_risky_deleted_imports(
             and importer_rel
             and Path(importer_rel).suffix.lower() in CODE_EXTS
         ):
-            raw_base = _read_ref_text(repo, importer_rel, base_ref)
+            raw_base = reader.read(base_ref, importer_rel) if reader is not None else _read_ref_text(repo, importer_rel, base_ref)
             if raw_base is not None:
-                raw_cur = _read_ref_text(repo, importer_rel, cur_ref) or ""
+                raw_cur = (
+                    (reader.read(cur_ref, importer_rel) or "")
+                    if reader is not None
+                    else (_read_ref_text(repo, importer_rel, cur_ref) or "")
+                )
                 is_sfc = Path(importer_rel).suffix.lower() in (".vue", ".svelte")
                 script_base = extract_sfc_scripts(raw_base) if is_sfc else raw_base
                 script_cur = extract_sfc_scripts(raw_cur) if (is_sfc and raw_cur) else raw_cur
@@ -706,9 +775,11 @@ def _detect_risky_deleted_imports(
                     )
                     if not is_local:
                         continue
-                    resolved = _resolve_local_module_quick(repo, importer_rel, spec, base_ref, mod_cache, aliases=aliases)
+                    resolved = _resolve_local_module_quick(
+                        repo, importer_rel, spec, base_ref, mod_cache, aliases=aliases, reader=reader, audit_mode=eff_audit
+                    )
                     if resolved and _module_has_top_level_side_effect(
-                        repo, resolved, base_ref, mod_cache, aliases=aliases, max_depth=4
+                        repo, resolved, base_ref, mod_cache, aliases=aliases, max_depth=4, reader=reader, audit_mode=eff_audit
                     ):
                         return True
                 continue
@@ -762,9 +833,11 @@ def _detect_risky_deleted_imports(
                 )
                 if not is_local:
                     continue
-                resolved = _resolve_local_module_quick(repo, importer_rel, spec, base_ref, mod_cache, aliases=aliases)
+                resolved = _resolve_local_module_quick(
+                    repo, importer_rel, spec, base_ref, mod_cache, aliases=aliases, reader=reader, audit_mode=eff_audit
+                )
                 if resolved and _module_has_top_level_side_effect(
-                    repo, resolved, base_ref, mod_cache, aliases=aliases, max_depth=4
+                    repo, resolved, base_ref, mod_cache, aliases=aliases, max_depth=4, reader=reader, audit_mode=eff_audit
                 ):
                     return True
     return False
@@ -863,114 +936,9 @@ def _build_pre_postmortem_cmd(
     return " ".join(parts), None
 
 
-def _is_auth_payment_ui_component_only(rel_path: str) -> bool:
-    """Return True if `rel_path` hits ONLY AUTH_PAYMENT_PATH_RE and is a pure UI component file."""
-    norm = _strip_dot_slash(rel_path)
-    if not AUTH_PAYMENT_PATH_RE.search(norm):
-        return False
-    if (
-        APP_ENTRY_PATH_RE.search(norm)
-        or ROUTER_PATH_RE.search(norm)
-        or BUILD_CONFIG_PATH_RE.search(norm)
-        or I18N_INIT_PATH_RE.search(norm)
-    ):
-        return False
-    p = Path(norm)
-    if p.suffix.lower() not in UI_COMPONENT_EXTS:
-        return False
-    if NON_UI_LOGIC_DIR_RE.search(norm):
-        return False
-    if NON_UI_STEM_RE.match(p.stem):
-        return False
-    return True
-
-
-def _mask_ui_copy_and_style(line: str) -> str:
-    s = UI_SAFE_ATTR_STR_RE.sub(r"\1=__UI_STR__", line)
-    s = JSX_TEXT_BETWEEN_TAGS_RE.sub(">__UI_TXT__<", s)
-    return re.sub(r"\s+", " ", s).strip()
-
-
-def _is_pure_ui_text_or_css_line(line: str) -> bool:
-    s = line.strip()
-    if not s:
-        return True
-    if UI_LOGIC_FORBIDDEN_RE.search(s):
-        return False
-    if PURE_CSS_PROP_LINE_RE.match(s) and not re.match(r"^on[A-Z]", s):
-        return True
-    if PURE_PLAIN_TEXT_LINE_RE.match(s):
-        return True
-    if STATIC_JSX_TAG_NO_EXPR_RE.match(s) and not re.search(r"\b(?:on[A-Z]\w*|href|action|formAction)\s*=", s):
-        return True
-    return False
-
-
-def _is_micro_copy_or_style_only_chunk(chunk_text: str) -> bool:
-    """Return True iff a UI component's git diff chunk is <=15 LOC and modifies ONLY copy/style/className."""
-    changed_lines = [
-        l[1:]
-        for l in chunk_text.splitlines()
-        if (l.startswith("+") and not l.startswith("+++")) or (l.startswith("-") and not l.startswith("---"))
-    ]
-    if not changed_lines or len(changed_lines) > 15:
-        return False
-    if any(UI_LOGIC_FORBIDDEN_RE.search(l) for l in changed_lines):
-        return False
-
-    hunk_parts = re.split(r"(?=^@@ )", chunk_text, flags=re.MULTILINE)
-    saw_hunk = False
-    for hp in hunk_parts:
-        if not hp.startswith("@@ "):
-            continue
-        saw_hunk = True
-        blocks: List[Tuple[List[str], List[str]]] = []
-        cur_rem: List[str] = []
-        cur_add: List[str] = []
-        for raw in hp.splitlines()[1:]:
-            if raw.startswith("-") and not raw.startswith("---"):
-                if cur_add:
-                    blocks.append((cur_rem, cur_add))
-                    cur_rem, cur_add = [], []
-                if raw[1:].strip():
-                    cur_rem.append(raw[1:])
-            elif raw.startswith("+") and not raw.startswith("+++"):
-                if raw[1:].strip():
-                    cur_add.append(raw[1:])
-            else:
-                if cur_rem or cur_add:
-                    blocks.append((cur_rem, cur_add))
-                    cur_rem, cur_add = [], []
-        if cur_rem or cur_add:
-            blocks.append((cur_rem, cur_add))
-
-        for rem_b, add_b in blocks:
-            if len(rem_b) == len(add_b) and rem_b:
-                pair_ok = all(
-                    (_mask_ui_copy_and_style(r) == _mask_ui_copy_and_style(a))
-                    or (_is_pure_ui_text_or_css_line(r) and _is_pure_ui_text_or_css_line(a))
-                    for r, a in zip(rem_b, add_b)
-                )
-                if not pair_ok:
-                    return False
-            else:
-                if not all(_is_pure_ui_text_or_css_line(x) for x in rem_b + add_b):
-                    return False
-    return saw_hunk
-
-
-def _split_diff_chunks_by_file(diff_text: str) -> Dict[str, str]:
-    out: Dict[str, str] = {}
-    if not diff_text:
-        return out
-    for chunk in re.split(r"(?=^diff --git )", diff_text, flags=re.MULTILINE):
-        if not chunk.startswith("diff --git "):
-            continue
-        first_line = chunk.splitlines()[0]
-        m = re.search(r" b/(.+)$", first_line)
-        if m:
-            out[_strip_dot_slash(m.group(1).strip())] = chunk
-    return out
+# _is_auth_payment_ui_component_only, _mask_ui_copy_and_style, _is_pure_ui_text_or_css_line,
+# _is_micro_copy_or_style_only_chunk, and split_diff_chunks_by_file are re-exported from _lib/diff_utils.py.
+_split_diff_chunks_by_file = split_diff_chunks_by_file
 
 
 def classify_pre_tier(
@@ -1100,8 +1068,8 @@ def classify_pre_tier(
     }
 
 
-def _filter_non_test_diff(diff_text: str) -> str:
-    """Return unified diff containing ONLY non-test, non-.code-guard/.pr-gate file chunks."""
+def _filter_non_test_diff(diff_text: str, generated_globs: Sequence[str] = ()) -> str:
+    """Return unified diff containing ONLY non-test, non-generated, non-.code-guard/.pr-gate file chunks."""
     if not diff_text:
         return ""
     file_chunks = re.split(r"(?=^diff --git )", diff_text, flags=re.MULTILINE)
@@ -1114,8 +1082,12 @@ def _filter_non_test_diff(diff_text: str) -> str:
             has_git_headers = True
             first_line = chunk.splitlines()[0]
             m = re.search(r" b/(.+)$", first_line)
-            rel_path = m.group(1).strip() if m else ""
-            if rel_path and (is_test_file(rel_path) or is_internal_gate_path(rel_path)):
+            rel_path = _strip_dot_slash(m.group(1).strip()) if m else ""
+            if rel_path and (
+                is_test_file(rel_path)
+                or is_internal_gate_path(rel_path)
+                or is_generated_file(rel_path, generated_globs)
+            ):
                 continue
         kept.append(chunk)
     return "".join(kept) if has_git_headers else diff_text
@@ -1130,17 +1102,24 @@ def classify_tier(
     base_ref: Optional[str] = None,
     cur_ref: Optional[str] = "WORKTREE",
     packages: Optional[Sequence[Dict[str, object]]] = None,
+    reader: Optional[RepoReader] = None,
+    audit_mode: bool = False,
+    generated_globs: Sequence[str] = (),
+    rename_only_stats: Optional[Dict[str, object]] = None,
 ) -> Dict[str, object]:
     """Classify PR risk objectively into T0 (fast lane), T1 (standard), or T2 (high risk)."""
     non_test_files = [
         f for f in changed_files
-        if not is_test_file(f) and not is_internal_gate_path(f) and not is_lockfile_path(f)
+        if not is_test_file(f)
+        and not is_internal_gate_path(f)
+        and not is_lockfile_path(f)
+        and not is_generated_file(f, generated_globs)
     ]
     code_files = [
         f for f in non_test_files
         if Path(f).suffix.lower() in CODE_EXTS
     ]
-    prod_diff = _filter_non_test_diff(diff_text)
+    prod_diff = _filter_non_test_diff(diff_text, generated_globs=generated_globs)
     chunks_by_file = _split_diff_chunks_by_file(prod_diff)
     loc_changed = sum(
         1
@@ -1152,8 +1131,17 @@ def classify_tier(
     t2_reasons: List[str] = []
     t1_reasons: List[str] = []
 
-    if len(code_files) > 12:
+    is_pure_rename = bool(
+        isinstance(rename_only_stats, dict)
+        and rename_only_stats.get("is_rename_only")
+        and int(rename_only_stats.get("non_import_logic_loc", 0)) == 0  # type: ignore[arg-type]
+        and not rename_only_stats.get("touched_sensitive_or_entry")
+    )
+
+    if len(code_files) > 12 and not is_pure_rename:
         t2_reasons.append(f"large_scope ({len(code_files)} non-test code files > 12)")
+    if loc_changed > 1000 and not is_pure_rename:
+        t2_reasons.append(f"large_scope_loc ({loc_changed} non-test LOC > 1000)")
 
     sensitive_hits: List[str] = []
     for f in non_test_files:
@@ -1164,17 +1152,19 @@ def classify_tier(
             loc_changed <= 15
             and _is_auth_payment_ui_component_only(norm_f)
             and norm_f in chunks_by_file
-            and _is_micro_copy_or_style_only_chunk(chunks_by_file[norm_f])
+            and _is_micro_copy_or_style_only_chunk(chunks_by_file[norm_f], max_lines=15)
         ):
             continue
         sensitive_hits.append(f)
     if sensitive_hits:
         t2_reasons.append(f"sensitive_path ({', '.join(sensitive_hits[:3])})")
 
-    if _detect_code_splitting_in_diff(prod_diff, repo=repo):
+    if _detect_code_splitting_in_diff(prod_diff, repo=repo, reader=reader, cur_ref=cur_ref, audit_mode=audit_mode):
         t2_reasons.append("code_splitting_or_dynamic_import")
 
-    if _detect_risky_deleted_imports(prod_diff, repo=repo, base_ref=base_ref, cur_ref=cur_ref):
+    if _detect_risky_deleted_imports(
+        prod_diff, repo=repo, base_ref=base_ref, cur_ref=cur_ref, reader=reader, audit_mode=audit_mode
+    ):
         t2_reasons.append("deleted_side_effect_import")
 
     if _detect_asset_replacement_in_diff(prod_diff):
@@ -1182,7 +1172,9 @@ def classify_tier(
 
     has_export_sig_change = _detect_export_signature_changed(prod_diff)
     if repo is not None and non_test_files:
-        shared_pkgs, downstream_pkgs = find_touched_shared_packages(repo, non_test_files, packages=packages)
+        shared_pkgs, downstream_pkgs = find_touched_shared_packages(
+            repo, non_test_files, packages=packages, reader=reader, ref=cur_ref
+        )
         if shared_pkgs:
             shared_prefixes = tuple(sp.rstrip("/") + "/" for sp in shared_pkgs)
             shared_files = [
@@ -1296,8 +1288,14 @@ def select_recommended_packs(
     if tier in ("PRE", "T1", "T2") or touches_tests_or_ts:
         packs.append("references/stacks/testing.md")
 
+    diff_matched_doms = set(str(x) for x in (stack_info.get("diff_matched_domains") or []))
     for d in stack_info.get("matched_domains", []):
         pp = str(d.get("pack_path", ""))
+        dom = str(d.get("domain", ""))
+        src = str(d.get("source", "deps"))
+        # On clean T0/T1, do NOT load repo-dep domain packs unless diff actually matched the domain
+        if tier in ("T0", "T1") and src == "deps" and dom not in diff_matched_doms:
+            continue
         if pp and pp not in packs:
             packs.append(pp)
 
@@ -1313,9 +1311,30 @@ def inspect_repo(
     phase: str = "auto",
     planned_files: Optional[Sequence[str]] = None,
     intent: str = "",
+    *,
+    audit_mode: bool = False,
 ) -> Dict[str, object]:
-    diff_ctx = collect_diff_context(repo, base=base, head=head, worktree=worktree)
+    if audit_mode and worktree is True:
+        return {
+            "status": "INVALID_ARGS",
+            "error": "--audit-mode cannot be combined with --worktree.",
+            "repo": str(repo),
+        }
+    eff_wt = False if audit_mode else worktree
+    strict_refs = bool(audit_mode or ((base or "auto").strip().lower() != "auto" and eff_wt is False))
+    diff_ctx = collect_diff_context(repo, base=base, head=head, worktree=eff_wt, strict_refs=strict_refs)
+    if diff_ctx.get("ref_error"):
+        return {
+            "status": "AUDIT_SHA_UNRESOLVED",
+            "error": str(diff_ctx["ref_error"]),
+            "repo": str(repo),
+            "base": base,
+            "head": head,
+            "audit_mode": audit_mode,
+        }
+
     changed_files = list(diff_ctx.get("changed_files", []))
+    internal_config_files = list(diff_ctx.get("internal_config_files", []))
     diff_text = str(diff_ctx.get("diff_text", ""))
     pfiles = _normalize_planned_files(planned_files)
     intent_clean = (intent or "").strip()
@@ -1327,13 +1346,40 @@ def inspect_repo(
     else:
         if pfiles or intent_clean:
             resolved_phase = "pre"
-        elif len(changed_files) == 0 and not bool(diff_ctx.get("is_dirty")):
+        elif len(changed_files) == 0 and not bool(diff_ctx.get("is_dirty")) and not internal_config_files:
             resolved_phase = "pre"
         else:
             resolved_phase = "post"
 
+    use_wt = bool(diff_ctx.get("use_worktree"))
+    cur_ref = "WORKTREE" if use_wt else str(diff_ctx.get("head_sha") or diff_ctx.get("head") or "HEAD")
+    reader = RepoReader(repo, ref=(None if use_wt else cur_ref), audit_mode=audit_mode)
+    generated_globs = read_config_generated_globs(repo, reader=reader, ref=(None if use_wt else cur_ref))
+    by_file = parse_diff_by_file(diff_text) if diff_text else {}
+    ui_micro_files = detect_ui_micro_edit_files(diff_text, generated_globs=generated_globs, max_lines=30) if diff_text else set()
+    clean_added = collect_clean_added_code(by_file, reader, cur_ref, generated_globs=generated_globs) if by_file else ""
+    clean_modified = (
+        collect_clean_modified_code(
+            by_file,
+            reader,
+            cur_ref,
+            generated_globs=generated_globs,
+            ui_micro_edit_files=ui_micro_files,
+        )
+        if by_file
+        else ""
+    )
+
     scope_files = pfiles if resolved_phase == "pre" else changed_files
-    stack_info = detect_repo_stack(repo, scope_files=scope_files or None)
+    stack_info = detect_repo_stack(
+        repo,
+        scope_files=scope_files or None,
+        reader=reader,
+        ref=(None if use_wt else cur_ref),
+        diff_text=diff_text,
+        clean_added_code=clean_added,
+        clean_modified_code=clean_modified,
+    )
 
     if resolved_phase == "pre":
         tier_info = classify_pre_tier(
@@ -1341,7 +1387,6 @@ def inspect_repo(
         )
     else:
         compare_ref = str(diff_ctx.get("compare_ref") or diff_ctx.get("base") or "") or None
-        cur_ref = "WORKTREE" if diff_ctx.get("use_worktree") else str(diff_ctx.get("head") or "HEAD")
         tier_info = classify_tier(
             changed_files,
             diff_text,
@@ -1350,6 +1395,10 @@ def inspect_repo(
             base_ref=compare_ref,
             cur_ref=cur_ref,
             packages=stack_info.get("packages"),  # type: ignore[arg-type]
+            reader=reader,
+            audit_mode=audit_mode,
+            generated_globs=generated_globs,
+            rename_only_stats=diff_ctx.get("rename_only_stats"),  # type: ignore[arg-type]
         )
 
     packs = select_recommended_packs(
@@ -1375,17 +1424,23 @@ def inspect_repo(
     return {
         "repo": str(repo),
         "phase": resolved_phase,
+        "audit_mode": audit_mode,
         "is_git_repo": diff_ctx["is_git_repo"],
         "cold_start": diff_ctx["cold_start"],
         "base": diff_ctx["base"],
+        "base_sha": diff_ctx.get("base_sha"),
+        "head_sha": diff_ctx.get("head_sha"),
         "base_fallback": diff_ctx["base_fallback"],
         "head": diff_ctx["head"],
         "use_worktree": diff_ctx["use_worktree"],
         "is_dirty": diff_ctx["is_dirty"],
+        "internal_config_files": internal_config_files,
         "package_manager": stack_info["package_manager"],
         "is_monorepo": stack_info["is_monorepo"],
         "scoped_packages": stack_info.get("scoped_packages", []),
         "stack_tags": stack_info["stack_tags"],
+        "matched_domains": stack_info.get("matched_domains", []),
+        "diff_matched_domains": stack_info.get("diff_matched_domains", []),
         "test_runner": stack_info["test_runner"],
         "recommended_test_cmd": stack_info["recommended_test_cmd"],
         "tier": tier_info["tier"],
@@ -1395,7 +1450,10 @@ def inspect_repo(
         "changed_files_total": len(changed_files),
         "changed_code_files": sum(
             1 for f in changed_files
-            if Path(f).suffix.lower() in CODE_EXTS and not is_test_file(f) and not is_internal_gate_path(f)
+            if Path(f).suffix.lower() in CODE_EXTS
+            and not is_test_file(f)
+            and not is_internal_gate_path(f)
+            and not is_generated_file(f, generated_globs)
         ),
         "loc_changed": tier_info["loc_changed"],
         "recommended_packs": packs,
@@ -1413,6 +1471,7 @@ def main() -> None:
     wt_group = ap.add_mutually_exclusive_group()
     wt_group.add_argument("--worktree", action="store_true", help="Include staged/unstaged/untracked working tree changes")
     wt_group.add_argument("--no-worktree", action="store_true", help="Inspect committed base...head diff only")
+    ap.add_argument("--audit-mode", action="store_true", help="Mode B strict read-only PR audit (requires resolvable refs, forbids --worktree)")
     ap.add_argument("--phase", choices=["auto", "pre", "post"], default="auto", help="Lifecycle phase: pre (before coding), post (diff-based), or auto")
     ap.add_argument("--planned-files", nargs="*", default=[], help="Planned file path(s) for pre-write risk estimation")
     ap.add_argument("--intent", default="", help="Brief description of planned change for pre-write risk estimation")
@@ -1420,7 +1479,11 @@ def main() -> None:
     ap.add_argument("--json", action="store_true", help="Output JSON")
     args = ap.parse_args()
 
-    wt_flag: Optional[bool] = True if args.worktree else (False if args.no_worktree else None)
+    if args.audit_mode and args.worktree:
+        print("ERROR: --audit-mode cannot be combined with --worktree.", file=sys.stderr)
+        sys.exit(2)
+
+    wt_flag: Optional[bool] = True if args.worktree else (False if (args.no_worktree or args.audit_mode) else None)
     res = inspect_repo(
         Path(args.repo).resolve(),
         base=args.base,
@@ -1430,7 +1493,15 @@ def main() -> None:
         phase=args.phase,
         planned_files=args.planned_files,
         intent=args.intent,
+        audit_mode=args.audit_mode,
     )
+
+    if res.get("status") in ("AUDIT_SHA_UNRESOLVED", "INVALID_ARGS"):
+        if args.json:
+            print(json.dumps(res, indent=2, ensure_ascii=False))
+        else:
+            print(f"ERROR: {res.get('status')}: {res.get('error')}", file=sys.stderr)
+        sys.exit(2)
 
     if args.json:
         print(json.dumps(res, indent=2, ensure_ascii=False))
