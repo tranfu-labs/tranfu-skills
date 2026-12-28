@@ -1010,8 +1010,11 @@ def run_audit(index_path: Path, as_json: bool = False, repo_root: str = "") -> i
     for cl_name, cnt in sorted(active_cluster_counts.items()):
         if cnt >= CLUSTER_CROWD_WARN_THRESHOLD:
             warnings.append(
-                f"Cluster crowding: cluster '{cl_name}' has {cnt} active cases (>= {CLUSTER_CROWD_WARN_THRESHOLD}); "
-                "consider consolidating overlapping cases or graduating common invariants to L1"
+                f"Cluster crowding: cluster '{cl_name}' has {cnt} active cases (>= {CLUSTER_CROWD_WARN_THRESHOLD}). "
+                "Graduation options (confirm during weekly review / retrospective): "
+                "(1) Zero-FP static check -> L1 [ERROR] + compiled_to_l1 (NEVER fake-graduate [WARN]-only gates); "
+                "(2) Declarative wire/protocol blacklist -> references/domains/*.md frontmatter; "
+                "(3) Cross-function invariant -> distill 1 rule into references/domains/*.md or stacks/*.md (<=60L) & archive redundant cards."
             )
 
     # Orphan case markdown files

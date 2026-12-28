@@ -25,6 +25,7 @@ Supports:
 from __future__ import annotations
 
 import argparse
+from datetime import datetime, timezone
 import json
 import os
 import re
@@ -37,12 +38,39 @@ if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
 
 # Re-export shared infrastructure from _lib for 100% backward compatibility
+from _lib.audit_plan import (  # noqa: E402, F401
+    build_shard_file_map,
+    check_g12_single_file_bloat,
+    check_g13_forbidden_wire_methods,
+    check_g14_external_fetch,
+    check_g15_test_silent_return_guard,
+    classify_risk_domains,
+    compute_audit_sharding,
+    extract_shared_contract_digest,
+    parse_inline_exemptions,
+)
 from _lib.config import (  # noqa: E402, F401
     GATE_REGISTRY,
     SKILL_ROOT,
     STRICT_BLOCKING_WARNING_GATES,
+    discover_domain_packs,
     read_config_error_boundary_components,
+    read_config_first_party_api_hosts,
+    read_config_forbidden_wire_methods,
+    read_config_gate_allowlist,
+    read_config_generated_globs,
     read_config_lazy_helpers,
+    read_config_safe_fetch_helpers,
+    read_config_thresholds,
+)
+from _lib.diff_utils import (  # noqa: E402, F401
+    collect_clean_added_code,
+    collect_clean_modified_code,
+    compute_non_ui_logic_loc,
+    compute_test_assertion_net_delta,
+    detect_ui_micro_edit_files,
+    is_generated_file,
+    parse_diff_by_file,
 )
 from _lib.git_env import (  # noqa: E402, F401
     CODE_EXTS,
@@ -54,9 +82,11 @@ from _lib.git_env import (  # noqa: E402, F401
     build_node_env,
     collect_diff_context,
     find_touched_shared_packages,
+    git_current_branch,
     git_ref_sha,
     git_run,
     is_git_repo,
+    is_strict_clean_worktree,
     is_test_file,
     resolve_base_ref,
     resolve_js_bin,
@@ -132,6 +162,7 @@ from detect_stack import (  # noqa: E402, F401
     detect_repo_stack,
 )
 from match_postmortems import load_graduated_by_gate, match_cases  # noqa: E402
+from readonly_probe import load_valid_manual_proofs  # noqa: E402
 
 # Backward-compatible aliases
 SIDE_EFFECT_RE = TOP_LEVEL_SIDE_EFFECT_RE
@@ -304,27 +335,7 @@ def _build_error_boundary_re(custom_components: Sequence[str] = ()) -> re.Patter
     return re.compile(ERROR_BOUNDARY_USAGE_RE.pattern + "|" + "|".join(extra_parts))
 
 
-def parse_diff_by_file(diff_text: str) -> Dict[str, Dict[str, object]]:
-    files: Dict[str, Dict[str, object]] = {}
-    cur: Optional[str] = None
-    lineno = 0
-    for raw in diff_text.splitlines():
-        if raw.startswith("diff --git "):
-            m = re.search(r" b/(.+)$", raw)
-            cur = m.group(1) if m else None
-            if cur:
-                files[cur] = {"added": [], "removed": []}
-        elif raw.startswith("@@ ") and cur:
-            m = re.search(r"\+(\d+)", raw)
-            lineno = int(m.group(1)) if m else 0
-        elif cur and raw.startswith("+") and not raw.startswith("+++"):
-            files[cur]["added"].append((lineno, raw[1:]))  # type: ignore[union-attr]
-            lineno += 1
-        elif cur and raw.startswith("-") and not raw.startswith("---"):
-            files[cur]["removed"].append(raw[1:])  # type: ignore[union-attr]
-        elif cur and not raw.startswith("\\"):
-            lineno += 1
-    return files
+# parse_diff_by_file is re-exported from _lib/diff_utils.py above.
 
 
 def _social_meta_line_ranges(content: str) -> List[Tuple[int, int]]:
@@ -353,10 +364,9 @@ def _shell_has_error_boundary(
     pkg_rel_dir: str = ".",
     eb_re: re.Pattern = ERROR_BOUNDARY_USAGE_RE,
 ) -> bool:
-    """Check if the owning package's app/layout/router shell has an ErrorBoundary (Monorepo-isolated)."""
-    pkg_root = repo if pkg_rel_dir in ("", ".") else (repo / pkg_rel_dir)
-    if not pkg_root.is_dir():
-        return False
+    """Check if the owning package's app/layout/router shell has an ErrorBoundary (Monorepo & Mode B isolated)."""
+    use_r = reader.audit_mode or (cur_ref is not None and cur_ref != "WORKTREE")
+    prefix = "" if pkg_rel_dir in ("", ".") else pkg_rel_dir.strip("/") + "/"
     shell_globs = [
         "src/App.*",
         "src/app.*",
@@ -375,6 +385,20 @@ def _shell_has_error_boundary(
         "app/global-error.*",
     ]
     checked: Set[str] = set()
+    if use_r:
+        for pat in shell_globs:
+            for rel in reader.glob_paths(prefix + pat, cur_ref):
+                if Path(rel).suffix.lower() not in CODE_EXTS or rel in checked:
+                    continue
+                checked.add(rel)
+                content = reader.read(cur_ref, rel) or ""
+                if eb_re.search(strip_comments_and_strings(content)):
+                    return True
+        return False
+
+    pkg_root = repo if pkg_rel_dir in ("", ".") else (repo / pkg_rel_dir)
+    if not pkg_root.is_dir():
+        return False
     for pat in shell_globs:
         for p in pkg_root.glob(pat):
             if not p.is_file() or p.suffix.lower() not in CODE_EXTS:
@@ -399,9 +423,8 @@ def _pkg_has_router_error_handler(
     check_vue_on_error: bool = True,
 ) -> bool:
     """Check whether same sub-package router entrypoints define router.onError() or ErrorBoundary/errorElement."""
-    pkg_root = repo if pkg_rel_dir in ("", ".") else (repo / pkg_rel_dir)
-    if not pkg_root.is_dir():
-        return False
+    use_r = reader.audit_mode or (cur_ref is not None and cur_ref != "WORKTREE")
+    prefix = "" if pkg_rel_dir in ("", ".") else pkg_rel_dir.strip("/") + "/"
     router_entry_globs = [
         "src/router/index.*",
         "src/router.*",
@@ -413,34 +436,42 @@ def _pkg_has_router_error_handler(
         "routes.*",
     ]
     checked: Set[str] = set()
-    for pat in router_entry_globs:
-        for p in pkg_root.glob(pat):
-            if not p.is_file() or p.suffix.lower() not in CODE_EXTS:
-                continue
-            rel = os.path.relpath(str(p), str(repo)).replace("\\", "/")
-            if rel in checked:
-                continue
+
+    def _iter_matches(globs: Sequence[str]) -> List[str]:
+        rels: List[str] = []
+        if use_r:
+            for pat in globs:
+                for rel in reader.glob_paths(prefix + pat, cur_ref):
+                    if Path(rel).suffix.lower() in CODE_EXTS and rel not in checked:
+                        rels.append(rel)
+        else:
+            pkg_root = repo if pkg_rel_dir in ("", ".") else (repo / pkg_rel_dir)
+            if not pkg_root.is_dir():
+                return []
+            for pat in globs:
+                for p in pkg_root.glob(pat):
+                    if p.is_file() and p.suffix.lower() in CODE_EXTS:
+                        rel = os.path.relpath(str(p), str(repo)).replace("\\", "/")
+                        if rel not in checked:
+                            rels.append(rel)
+        return rels
+
+    for rel in _iter_matches(router_entry_globs):
+        checked.add(rel)
+        raw = reader.read(cur_ref, rel) or ""
+        stripped = strip_comments_and_strings(raw)
+        if eb_re.search(stripped):
+            return True
+        if check_vue_on_error and VUE_ROUTER_ON_ERROR_RE.search(stripped):
+            return True
+
+    if check_vue_on_error:
+        for rel in _iter_matches(("src/main.*", "main.*", "src/App.*", "src/app.*")):
             checked.add(rel)
             raw = reader.read(cur_ref, rel) or ""
             stripped = strip_comments_and_strings(raw)
-            if eb_re.search(stripped):
+            if eb_re.search(stripped) or MAIN_ROUTER_ON_ERROR_RE.search(stripped):
                 return True
-            if check_vue_on_error and VUE_ROUTER_ON_ERROR_RE.search(stripped):
-                return True
-
-    if check_vue_on_error:
-        for pat in ("src/main.*", "main.*", "src/App.*", "src/app.*"):
-            for p in pkg_root.glob(pat):
-                if not p.is_file() or p.suffix.lower() not in CODE_EXTS:
-                    continue
-                rel = os.path.relpath(str(p), str(repo)).replace("\\", "/")
-                if rel in checked:
-                    continue
-                checked.add(rel)
-                raw = reader.read(cur_ref, rel) or ""
-                stripped = strip_comments_and_strings(raw)
-                if eb_re.search(stripped) or MAIN_ROUTER_ON_ERROR_RE.search(stripped):
-                    return True
     return False
 
 
@@ -823,6 +854,15 @@ def _check_single_file(
     added_raw_specs: Optional[Set[str]] = None,
     allow_deleted_side_effect: bool = False,
     g4_notes: Optional[List[str]] = None,
+    *,
+    generated_globs: Sequence[str] = (),
+    max_single_file_lines: int = 800,
+    forbidden_wire_methods: Sequence[Dict[str, str]] = (),
+    safe_fetch_helpers: Sequence[str] = (),
+    first_party_api_hosts: Sequence[str] = (),
+    gate_allowlist: Optional[Dict[str, List[str]]] = None,
+    is_frontend: bool = True,
+    collected_exemptions: Optional[List[Dict[str, object]]] = None,
 ) -> Tuple[List[Dict[str, object]], List[Dict[str, object]], Set[Tuple[str, str, str]]]:
     errors: List[Dict[str, object]] = []
     warnings: List[Dict[str, object]] = []
@@ -830,6 +870,7 @@ def _check_single_file(
 
     ext = Path(rel_path).suffix.lower()
     is_test = is_test_file(rel_path)
+    is_gen = is_generated_file(rel_path, generated_globs)
     added_tuples: List[Tuple[int, str]] = list(hunks["added"])  # type: ignore[arg-type]
     removed_lines: List[str] = list(hunks["removed"])  # type: ignore[arg-type]
     added_line_nums = {ln for ln, _ in added_tuples}
@@ -837,9 +878,18 @@ def _check_single_file(
 
     raw_current = reader.read(cur_ref, rel_path) or ""
     raw_base = reader.read(base_ref, rel_path) if base_ref else None
+    file_exemptions = (
+        parse_inline_exemptions(rel_path, raw_current.splitlines(), added_line_nums)
+        if (ext in CODE_EXTS and raw_current and added_line_nums)
+        else []
+    )
+    if collected_exemptions is not None and file_exemptions:
+        collected_exemptions.extend(file_exemptions)
+    allow_map = gate_allowlist or {}
 
     # 2d. G9: Suppression comments (@ts-ignore / @ts-nocheck / bare eslint-disable without rule name)
-    if ext in CODE_EXTS and raw_current and added_line_nums:
+    # Explicitly skip generated files (e.g. OpenAPI `.generated.ts` headers carrying `// @ts-nocheck`)
+    if ext in CODE_EXTS and raw_current and added_line_nums and not is_gen:
         raw_lines_all = raw_current.splitlines()
         comment_stripped_all_lines = strip_comments_only(raw_current).splitlines()
         suppression_spots: List[Dict[str, object]] = []
@@ -1595,19 +1645,78 @@ def _check_single_file(
                 if not (pic_present and not non_pic_present):
                     replaced_assets.add((norm_stem, old_ext_l, pkg_rel))
 
+    # v1.2 Advisory Gates G12-G15 (strictly skipped under --mid to preserve sub-second guardrail)
+    if not mid_mode and ext in CODE_EXTS and raw_current:
+        is_sfc_v12 = ext in (".vue", ".svelte")
+        script_v12 = extract_sfc_scripts(raw_current) if is_sfc_v12 else raw_current
+        if not is_test:
+            g12 = check_g12_single_file_bloat(
+                rel_path,
+                raw_current,
+                raw_base,
+                max_lines=max_single_file_lines,
+                generated_globs=generated_globs,
+                allowlist_globs=allow_map.get("G12_SINGLE_FILE_BLOAT", ()),
+                exemptions=file_exemptions,
+            )
+            if g12:
+                warnings.append(g12)
+            if forbidden_wire_methods:
+                warnings.extend(
+                    check_g13_forbidden_wire_methods(
+                        rel_path,
+                        script_v12,
+                        added_line_nums,
+                        forbidden_wire_methods,
+                        exemptions=file_exemptions,
+                    )
+                )
+            warnings.extend(
+                check_g14_external_fetch(
+                    rel_path,
+                    script_v12,
+                    added_line_nums,
+                    generated_globs=generated_globs,
+                    safe_fetch_helpers=safe_fetch_helpers,
+                    first_party_api_hosts=first_party_api_hosts,
+                    allowlist_globs=allow_map.get("G14_EXTERNAL_FETCH_NO_REDIRECT", ()),
+                    exemptions=file_exemptions,
+                    is_frontend=is_frontend,
+                )
+            )
+        else:
+            warnings.extend(
+                check_g15_test_silent_return_guard(
+                    rel_path,
+                    script_v12,
+                    added_line_nums,
+                    allowlist_globs=allow_map.get("G15_TEST_SILENT_RETURN_GUARD", ()),
+                    exemptions=file_exemptions,
+                )
+            )
+
     return errors, warnings, replaced_assets
 
 
-def _iter_repo_asset_scan_files(repo: Path, use_worktree: bool) -> List[str]:
-    """Enumerate all business source/style/HTML files across repo (supports Vite root index.html & monorepos)."""
+def _iter_repo_asset_scan_files(
+    repo: Path,
+    use_worktree: bool,
+    *,
+    reader: Optional[RepoReader] = None,
+    cur_ref: Optional[str] = None,
+) -> List[str]:
+    """Enumerate all business source/style/HTML files across repo (Mode B isolated via RepoReader)."""
     files: Set[str] = set()
-    rc_t, tracked, _ = git_run(repo, "ls-files")
-    if rc_t == 0:
-        files.update(f.strip() for f in tracked.splitlines() if f.strip())
-    if use_worktree:
-        rc_u, untracked, _ = git_run(repo, "ls-files", "--others", "--exclude-standard")
-        if rc_u == 0:
-            files.update(f.strip() for f in untracked.splitlines() if f.strip())
+    if reader is not None and (reader.audit_mode or (cur_ref is not None and cur_ref != "WORKTREE")):
+        files.update(reader.list_tree(cur_ref))
+    else:
+        rc_t, tracked, _ = git_run(repo, "ls-files")
+        if rc_t == 0:
+            files.update(f.strip() for f in tracked.splitlines() if f.strip())
+        if use_worktree:
+            rc_u, untracked, _ = git_run(repo, "ls-files", "--others", "--exclude-standard")
+            if rc_u == 0:
+                files.update(f.strip() for f in untracked.splitlines() if f.strip())
 
     out: List[str] = []
     for f in sorted(files):
@@ -1632,7 +1741,7 @@ def _scan_replaced_asset_residuals(
     if not replaced_assets:
         return []
     errors: List[Dict[str, object]] = []
-    scan_files = _iter_repo_asset_scan_files(repo, use_worktree)
+    scan_files = _iter_repo_asset_scan_files(repo, use_worktree, reader=reader, cur_ref=cur_ref)
 
     seen_targets: Set[Tuple[str, str, str]] = set()
     for norm_stem, old_ext, origin_pkg in sorted(replaced_assets):
@@ -1704,6 +1813,9 @@ def _effective_stack_for_finding(
     repo: Optional[Path] = None,
     packages: Sequence[Dict[str, object]] = (),
     pkg_stack_cache: Optional[Dict[str, Set[str]]] = None,
+    reader: Optional[RepoReader] = None,
+    cur_ref: Optional[str] = None,
+    diff_matched_domains: Sequence[str] = (),
 ) -> Set[str]:
     eff = {str(t).strip().lower() for t in repo_stack_tags if str(t).strip()}
     raw_file = _extract_finding_rel_path(finding, packages)
@@ -1712,10 +1824,17 @@ def _effective_stack_for_finding(
         if pkg_rel and pkg_rel != ".":
             cache = pkg_stack_cache if pkg_stack_cache is not None else {}
             if pkg_rel not in cache:
-                sub_info = detect_repo_stack(repo, scope_files=[f"{pkg_rel}/__probe__"])
-                cache[pkg_rel] = {
+                sub_info = detect_repo_stack(
+                    repo,
+                    scope_files=[f"{pkg_rel}/__probe__"],
+                    reader=reader,
+                    ref=cur_ref,
+                )
+                sub_tags = {
                     str(t).strip().lower() for t in sub_info.get("stack_tags", []) if str(t).strip()
                 }
+                sub_tags.update(str(d).strip().lower() for d in diff_matched_domains if str(d).strip())
+                cache[pkg_rel] = sub_tags
             if cache[pkg_rel]:
                 eff = set(cache[pkg_rel])
 
@@ -1738,6 +1857,9 @@ def _attach_graduated_postmortems(
     *,
     repo: Optional[Path] = None,
     packages: Sequence[Dict[str, object]] = (),
+    reader: Optional[RepoReader] = None,
+    cur_ref: Optional[str] = None,
+    diff_matched_domains: Sequence[str] = (),
 ) -> None:
     pkg_stack_cache: Dict[str, Set[str]] = {}
     for item in findings:
@@ -1751,6 +1873,9 @@ def _attach_graduated_postmortems(
             repo=repo,
             packages=packages,
             pkg_stack_cache=pkg_stack_cache,
+            reader=reader,
+            cur_ref=cur_ref,
+            diff_matched_domains=diff_matched_domains,
         )
         matched: List[Dict[str, str]] = []
         for r in candidates:
@@ -1792,36 +1917,210 @@ def _mid_sensitive_reminders(rel_path: str) -> List[str]:
     return reminders[:2]
 
 
-def _collect_clean_added_code(
-    by_file: Dict[str, Dict[str, object]],
+# _collect_clean_added_code is re-exported cleanly via _lib/diff_utils.py
+_collect_clean_added_code = collect_clean_added_code
+
+
+def _resolve_git_state_path(repo: Path, filename: str) -> Optional[Path]:
+    rc, out, _ = git_run(repo, "rev-parse", "--git-dir")
+    if rc != 0 or not out.strip():
+        return None
+    p = Path(out.strip())
+    gdir = p if p.is_absolute() else (repo / p).resolve()
+    return gdir / filename
+
+
+def _read_reviewed_green_state(repo: Path, branch: str) -> Optional[Dict[str, object]]:
+    st_path = _resolve_git_state_path(repo, "code-guard-state.json")
+    if st_path is None or not st_path.is_file():
+        return None
+    try:
+        data = json.loads(st_path.read_text(encoding="utf-8", errors="replace"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    branches = data.get("branches") if isinstance(data, dict) else None
+    if not isinstance(branches, dict):
+        return None
+    rec = branches.get(branch)
+    return rec if isinstance(rec, dict) else None
+
+
+def _write_reviewed_green_state(
+    repo: Path,
+    branch: str,
+    base_sha: str,
+    head_sha: str,
+) -> Tuple[bool, str]:
+    """Write Mode A T2_FULL GREEN SHA into `.git/code-guard-state.json` ONLY when worktree is strictly clean."""
+    if not is_strict_clean_worktree(repo):
+        return False, "Refused to write .git/code-guard-state.json: working tree is dirty (commit/clean changes first)."
+    st_path = _resolve_git_state_path(repo, "code-guard-state.json")
+    if st_path is None:
+        return False, "Cannot resolve .git directory for code-guard-state.json."
+    data: Dict[str, object] = {"version": 1, "branches": {}}
+    if st_path.is_file():
+        try:
+            loaded = json.loads(st_path.read_text(encoding="utf-8", errors="replace"))
+            if isinstance(loaded, dict) and isinstance(loaded.get("branches"), dict):
+                data = loaded
+        except (OSError, json.JSONDecodeError):
+            pass
+    branches = data.setdefault("branches", {})
+    if isinstance(branches, dict):
+        branches[branch] = {
+            "branch": branch,
+            "base_sha": base_sha,
+            "last_reviewed_sha": head_sha,
+            "verdict": "GREEN",
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+        }
+    st_path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    return True, str(st_path)
+
+
+def _evaluate_incremental_since_reviewed(
+    repo: Path,
+    *,
+    requested_sha: Optional[str],
+    base_sha: Optional[str],
+    head_sha: Optional[str],
+    use_worktree: bool,
+    config_modified: bool,
+    generated_globs: Sequence[str],
     reader: RepoReader,
     cur_ref: Optional[str],
-) -> str:
-    """Build comment-stripped added production code across non-test code files (prevents comment/test G4 suppression)."""
-    parts: List[str] = []
-    for fname, hunks in by_file.items():
-        if is_test_file(fname) or Path(fname).suffix.lower() not in CODE_EXTS:
+) -> Optional[Dict[str, object]]:
+    """Evaluate all 5 Fail-Closed invariants for Mode A `--since-reviewed [sha]` incremental re-push."""
+    if requested_sha is None:
+        return None
+    branch = git_current_branch(repo)
+    saved = _read_reviewed_green_state(repo, branch)
+    if requested_sha == "auto":
+        if not saved:
+            return {"eligible": False, "reason": "no_recorded_green_sha_for_branch"}
+        target_sha = str(saved.get("last_reviewed_sha", "")).strip()
+        recorded_base = str(saved.get("base_sha", "")).strip()
+    else:
+        target_sha = git_ref_sha(repo, requested_sha) or ""
+        recorded_base = str(saved.get("base_sha", "")).strip() if saved else (base_sha or "")
+
+    if not target_sha or not head_sha or not base_sha:
+        return {"eligible": False, "reason": "missing_sha_context"}
+    if recorded_base and recorded_base != base_sha:
+        return {"eligible": False, "reason": "base_sha_changed_after_rebase"}
+    rc_anc, _, _ = git_run(repo, "merge-base", "--is-ancestor", target_sha, head_sha)
+    if rc_anc != 0:
+        return {"eligible": False, "reason": "last_reviewed_sha_not_ancestor"}
+    if config_modified:
+        return {"eligible": False, "reason": "config_modified"}
+
+    inc_ctx = collect_diff_context(repo, base=target_sha, head="HEAD", worktree=use_worktree)
+    if inc_ctx.get("internal_config_files"):
+        return {"eligible": False, "reason": "incremental_config_modified"}
+    inc_files = list(inc_ctx.get("changed_files", []))
+    inc_diff = str(inc_ctx.get("diff_text", ""))
+    inc_by_file = parse_diff_by_file(inc_diff) if inc_diff else {}
+    prod_files = [
+        f for f in inc_files
+        if not is_test_file(f) and not is_generated_file(f, generated_globs) and Path(f).suffix.lower() in CODE_EXTS
+    ]
+    prod_delta_loc = sum(
+        len((inc_by_file.get(f) or {}).get("added") or []) + len((inc_by_file.get(f) or {}).get("removed") or [])  # type: ignore[arg-type]
+        for f in prod_files
+    )
+    if prod_delta_loc > 50 or len(prod_files) > 4:
+        return {
+            "eligible": False,
+            "reason": f"delta_exceeds_limit (loc={prod_delta_loc}, files={len(prod_files)})",
+        }
+    inc_contract = extract_shared_contract_digest(
+        repo,
+        inc_files,
+        inc_by_file,
+        reader,
+        cur_ref,
+        generated_globs=generated_globs,
+        include_full_pr_index=False,
+    )
+    if inc_contract.get("items"):
+        return {"eligible": False, "reason": "incremental_breaking_contract_signature_change"}
+
+    return {
+        "eligible": True,
+        "last_reviewed_sha": target_sha,
+        "base_sha": base_sha,
+        "prod_delta_loc": prod_delta_loc,
+        "prod_delta_files": len(prod_files),
+        "changed_files": inc_files,
+        "downstream_callers": inc_contract.get("downstream_callers", []),
+    }
+
+
+def _collect_merged_forbidden_wire_methods(
+    repo: Path,
+    stack_info: Dict[str, object],
+    *,
+    reader: Optional[RepoReader] = None,
+    ref: Optional[str] = None,
+) -> List[Dict[str, str]]:
+    """Merge declarative `forbidden_wire_methods` from matched domain packs + `.code-guard/config.json`."""
+    active_doms = {
+        str(d.get("domain", "")).lower()
+        for d in (stack_info.get("matched_domains") or [])
+        if isinstance(d, dict)
+    }
+    active_doms.update(str(d).lower() for d in (stack_info.get("diff_matched_domains") or []))
+    rules: List[Dict[str, str]] = []
+    seen: Set[str] = set()
+    for pack in discover_domain_packs(SKILL_ROOT):
+        if str(pack.get("domain", "")).lower() not in active_doms:
             continue
-        added_tuples: List[Tuple[int, str]] = list(hunks.get("added") or [])  # type: ignore[arg-type]
-        if not added_tuples:
-            continue
-        raw_cur = reader.read(cur_ref, fname)
-        if raw_cur is not None:
-            is_sfc = Path(fname).suffix.lower() in (".vue", ".svelte")
-            script_cur = extract_sfc_scripts(raw_cur) if is_sfc else raw_cur
-            stripped_lines = strip_comments_only(script_cur).splitlines()
-            added_lines = [
-                stripped_lines[ln - 1]
-                for ln, _ in added_tuples
-                if 1 <= ln <= len(stripped_lines)
-            ]
-            if added_lines:
-                parts.append("\n".join(added_lines))
-        else:
-            raw_added = "\n".join(l for _, l in added_tuples)
-            if raw_added:
-                parts.append(strip_comments_only(raw_added))
-    return "\n".join(parts)
+        for item in pack.get("forbidden_wire_methods", []) or []:
+            if not isinstance(item, dict):
+                continue
+            m = str(item.get("method", "")).strip()
+            if m and m not in seen:
+                seen.add(m)
+                rules.append({
+                    "method": m,
+                    "replacement": str(item.get("replacement", "")).strip(),
+                    "protocol": str(item.get("protocol", "wire")).strip() or "wire",
+                })
+    for item in read_config_forbidden_wire_methods(repo, reader=reader, ref=ref):
+        m = str(item.get("method", "")).strip()
+        if m and m not in seen:
+            seen.add(m)
+            rules.append(item)
+    return rules
+
+
+def _append_trial_log(
+    trial_log: Optional[str],
+    *,
+    tier: str,
+    profile: str,
+    escalation_signals: Sequence[str],
+    warnings: Sequence[Dict[str, object]],
+    probe_auth_401_count: int = 0,
+) -> None:
+    if not trial_log:
+        return
+    p = Path(trial_log)
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        entry = {
+            "ts": datetime.now(timezone.utc).isoformat(),
+            "tier": tier,
+            "profile": profile,
+            "escalation_signals": list(escalation_signals),
+            "g14_hits": sum(1 for w in warnings if str(w.get("gate", "")) == "G14_EXTERNAL_FETCH_NO_REDIRECT"),
+            "g15_hits": sum(1 for w in warnings if str(w.get("gate", "")) == "G15_TEST_SILENT_RETURN_GUARD"),
+            "probe_auth_401_count": probe_auth_401_count,
+        }
+        with p.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
 
 
 def _invalid_repo_result(repo: Path, reason: str, mode: str = "post") -> Dict[str, object]:
@@ -2040,7 +2339,7 @@ def run_mid_file_gate(
 
     _apply_strict_degraded_policy(errors, warnings, notes, strict_degraded)
 
-    gate_map = load_graduated_by_gate(repo=repo)
+    gate_map = load_graduated_by_gate(repo=repo, stack_info=stack_info)
     _attach_graduated_postmortems(errors, gate_map, stack_info["stack_tags"], repo=repo, packages=packages)  # type: ignore[arg-type]
     _attach_graduated_postmortems(warnings, gate_map, stack_info["stack_tags"], repo=repo, packages=packages)  # type: ignore[arg-type]
 
@@ -2066,27 +2365,117 @@ def run_gates(
     repo: Path,
     base: str = "auto",
     head: str = "HEAD",
-    max_code_files: int = 15,
+    max_code_files: Optional[int] = None,
     run_repo_checks: bool = False,
     worktree: Optional[bool] = None,
     override_tier: str = "auto",
     strict_degraded: bool = False,
     allow_deleted_side_effect: bool = False,
+    *,
+    audit_mode: bool = False,
+    since_reviewed: Optional[str] = None,
+    record_reviewed_green: bool = False,
+    trial_log: Optional[str] = None,
 ) -> Dict[str, object]:
+    if audit_mode and (worktree is True or run_repo_checks or since_reviewed is not None or record_reviewed_green):
+        return {
+            "ok": False,
+            "status": "INVALID_ARGS",
+            "mode": "post",
+            "audit_mode": True,
+            "error_count": 1,
+            "warning_count": 0,
+            "changed_files_total": 0,
+            "changed_code_files": 0,
+            "errors": [{
+                "gate": "G0_INVALID_ARGS",
+                "file": str(repo),
+                "message": "--audit-mode is strictly read-only and mutually exclusive with --worktree, --run-repo-checks, --since-reviewed, and --record-reviewed-green.",
+            }],
+            "warnings": [],
+            "notes": [],
+            "matched_postmortems": [],
+        }
+
     if not repo.exists() or not repo.is_dir():
         return _invalid_repo_result(repo, f"Repository path does not exist or is not a directory: {repo}", mode="post")
     if not is_git_repo(repo):
         return _invalid_repo_result(repo, f"Target --repo is not a valid git repository: {repo}", mode="post")
 
-    diff_ctx = collect_diff_context(repo, base=base, head=head, worktree=worktree)
+    eff_wt = False if audit_mode else worktree
+    strict_refs = bool(audit_mode or (base.strip().lower() != "auto" and eff_wt is False))
+    diff_ctx = collect_diff_context(repo, base=base, head=head, worktree=eff_wt, strict_refs=strict_refs)
+    if diff_ctx.get("ref_error"):
+        return {
+            "ok": False,
+            "status": "AUDIT_SHA_UNRESOLVED",
+            "mode": "post",
+            "audit_mode": audit_mode,
+            "base": base,
+            "base_sha": diff_ctx.get("base_sha"),
+            "head": head,
+            "head_sha": diff_ctx.get("head_sha"),
+            "error_count": 1,
+            "warning_count": 0,
+            "changed_files_total": 0,
+            "changed_code_files": 0,
+            "errors": [{"gate": "G0_AUDIT_SHA_UNRESOLVED", "file": str(repo), "message": str(diff_ctx["ref_error"])}],
+            "warnings": [],
+            "notes": [],
+            "matched_postmortems": [],
+        }
+
     changed_files: List[str] = list(diff_ctx.get("changed_files", []))
+    internal_config_files: List[str] = list(diff_ctx.get("internal_config_files", []))
     diff_text: str = str(diff_ctx.get("diff_text", ""))
-    stack_info = detect_repo_stack(repo, scope_files=changed_files or None)
-    packages = stack_info.get("packages", [])
+    rename_only_stats: Dict[str, object] = dict(diff_ctx.get("rename_only_stats") or {})  # type: ignore[arg-type]
     use_worktree = bool(diff_ctx.get("use_worktree"))
     resolved_base = diff_ctx.get("base")
+    base_sha = diff_ctx.get("base_sha")
+    head_sha = diff_ctx.get("head_sha")
     compare_ref = str(diff_ctx.get("compare_ref") or resolved_base or "") or None
-    cur_ref: Optional[str] = "WORKTREE" if use_worktree else head
+    cur_ref: Optional[str] = "WORKTREE" if use_worktree else str(head_sha or head)
+    reader_ref = None if use_worktree else cur_ref
+    reader = RepoReader(repo, ref=reader_ref, audit_mode=audit_mode)
+
+    generated_globs = read_config_generated_globs(repo, reader=reader, ref=reader_ref)
+    thresholds = read_config_thresholds(repo, reader=reader, ref=reader_ref)
+    eff_max_code_files = (
+        max_code_files
+        if max_code_files is not None
+        else (thresholds.get("max_code_files") or 15)
+    )
+    eff_max_single_file_lines = thresholds.get("max_single_file_lines") or 800
+    safe_fetch_helpers = read_config_safe_fetch_helpers(repo, reader=reader, ref=reader_ref)
+    first_party_api_hosts = read_config_first_party_api_hosts(repo, reader=reader, ref=reader_ref)
+    gate_allowlist = read_config_gate_allowlist(repo, reader=reader, ref=reader_ref)
+
+    by_file = parse_diff_by_file(diff_text) if diff_text else {}
+    ui_micro_files = detect_ui_micro_edit_files(diff_text, generated_globs=generated_globs, max_lines=30) if diff_text else set()
+    clean_added = collect_clean_added_code(by_file, reader, cur_ref, generated_globs=generated_globs) if by_file else ""
+    clean_modified = (
+        collect_clean_modified_code(
+            by_file,
+            reader,
+            cur_ref,
+            generated_globs=generated_globs,
+            ui_micro_edit_files=ui_micro_files,
+        )
+        if by_file
+        else ""
+    )
+
+    stack_info = detect_repo_stack(
+        repo,
+        scope_files=changed_files or None,
+        reader=reader,
+        ref=reader_ref,
+        diff_text=diff_text,
+        clean_added_code=clean_added,
+        clean_modified_code=clean_modified,
+    )
+    packages = stack_info.get("packages", [])
+    diff_matched_domains: List[str] = list(stack_info.get("diff_matched_domains", []))  # type: ignore[arg-type]
 
     tier_info = classify_tier(
         changed_files,
@@ -2096,13 +2485,19 @@ def run_gates(
         base_ref=compare_ref,
         cur_ref=cur_ref,
         packages=packages,  # type: ignore[arg-type]
+        reader=reader,
+        audit_mode=audit_mode,
+        generated_globs=generated_globs,
+        rename_only_stats=rename_only_stats,
     )
     code_files = [
         f for f in changed_files
-        if Path(f).suffix.lower() in CODE_EXTS and not is_test_file(f)
+        if Path(f).suffix.lower() in CODE_EXTS
+        and not is_test_file(f)
+        and not is_generated_file(f, generated_globs)
     ]
 
-    if not changed_files:
+    if not changed_files and not internal_config_files:
         return {
             "ok": True,
             "status": "PASS",
@@ -2110,10 +2505,48 @@ def run_gates(
             "repo_checks_executed": False,
             "pending_checks": [],
             "base": resolved_base,
+            "base_sha": base_sha,
             "head": "WORKTREE" if use_worktree else head,
+            "head_sha": head_sha,
+            "audit_mode": audit_mode,
             "use_worktree": use_worktree,
             "tier": tier_info["tier"],
             "stack_tags": stack_info["stack_tags"],
+            "matched_domains": stack_info.get("matched_domains", []),
+            "exemptions": [],
+            "l1_signals": {
+                "risk_domains": [],
+                "diff_matched_domains": [],
+                "config_modified": False,
+                "internal_config_files": [],
+                "advisory_gates": [],
+                "test_assertion_net_delta": 0,
+                "manual_probe_proofs": [],
+                "escalation_signals": [],
+            },
+            "audit_sharding": {
+                "recommended": False,
+                "mode": "none",
+                "profile": "none",
+                "scope": "none",
+                "escalation_reason": [],
+                "reasons": ["empty_diff"],
+                "metrics": {"non_test_code_files": 0, "non_test_loc": 0, "non_ui_logic_loc": 0, "touched_packages": []},
+                "shards": [],
+                "batches": [],
+                "targeted_context": None,
+                "incremental": None,
+            },
+            "shard_file_map": {"A": [], "B": [], "C": []},
+            "shared_contract_digest": {
+                "internal_config_files": [],
+                "items": [],
+                "modified_exports_body_only": [],
+                "downstream_callers": [],
+                "cross_file_symbol_index": [],
+                "api_routes": [],
+                "truncated": False,
+            },
             "changed_files_total": 0,
             "changed_code_files": 0,
             "error_count": 0,
@@ -2124,9 +2557,7 @@ def run_gates(
             "matched_postmortems": [],
         }
 
-    by_file = parse_diff_by_file(diff_text)
-    reader = RepoReader(repo)
-    aliases = load_path_aliases(repo)
+    aliases = load_path_aliases(repo, reader=reader, ref=reader_ref)
     eb_re_cache: Dict[str, re.Pattern] = {}
     lazy_helpers_cache: Dict[str, List[str]] = {}
     shell_eb_cache: Dict[str, bool] = {}
@@ -2135,8 +2566,13 @@ def run_gates(
 
     irrev_names = sorted(set(UNIVERSAL_IRREVERSIBLE_CALLS) | set(stack_info.get("irreversible_calls", [])))
     irreversible_re = re.compile(r"\b(" + "|".join(re.escape(x) for x in irrev_names) + r")\s*\(") if irrev_names else None
+    forbidden_wire_rules = _collect_merged_forbidden_wire_methods(repo, stack_info, reader=reader, ref=reader_ref)
+    stack_tag_set = {str(t).lower() for t in stack_info.get("stack_tags", [])}
+    is_frontend_repo = bool(stack_tag_set & {"react", "vue", "svelte", "angular", "nextjs", "nuxt"}) or not bool(
+        stack_tag_set & {"node-backend"}
+    )
 
-    all_added_combined = _collect_clean_added_code(by_file, reader, cur_ref)
+    all_added_combined = clean_added
     reimported_files, added_raw_specs = _collect_added_reimport_targets(
         by_file, reader, cur_ref, compare_ref, aliases
     )
@@ -2144,28 +2580,30 @@ def run_gates(
     errors: List[Dict[str, object]] = []
     warnings: List[Dict[str, object]] = []
     notes: List[str] = []
+    collected_exemptions: List[Dict[str, object]] = []
 
     if diff_ctx.get("base_fallback"):
         notes.append(f"Requested base '{base}' not found; auto-resolved to '{resolved_base}'.")
 
-    # 1. PR Scope Atomicity
-    if len(code_files) > max_code_files:
+    # 1. PR Scope Atomicity (G1 permanently non-blocking WARN, never escalates!)
+    if len(code_files) > eff_max_code_files:
         warnings.append({
             "gate": "G1_PR_SCOPE",
-            "message": f"Changed {len(code_files)} non-test code files (recommended <= {max_code_files} for atomic low-risk PRs).",
+            "message": f"Changed {len(code_files)} non-test code files (recommended <= {eff_max_code_files} for atomic low-risk PRs).",
             "files": code_files,
         })
 
-    # 2-5. Per-file deterministic gates
+    # 2-5. Per-file deterministic gates (G2-G15)
     replaced_assets: Set[Tuple[str, str, str]] = set()
     for f, hunks in by_file.items():
         pkg_rel = _pkg_dir_for_file(f, packages)  # type: ignore[arg-type]
+        pkg_dirs_arg = [pkg_rel] if pkg_rel != "." else None
         if pkg_rel not in eb_re_cache:
-            custom_eb = read_config_error_boundary_components(repo, [pkg_rel] if pkg_rel != "." else None)
+            custom_eb = read_config_error_boundary_components(repo, pkg_dirs_arg, reader=reader, ref=reader_ref)
             eb_re_cache[pkg_rel] = _build_error_boundary_re(custom_eb)
         pkg_eb_re = eb_re_cache[pkg_rel]
         if pkg_rel not in lazy_helpers_cache:
-            lazy_helpers_cache[pkg_rel] = read_config_lazy_helpers(repo, [pkg_rel] if pkg_rel != "." else None)
+            lazy_helpers_cache[pkg_rel] = read_config_lazy_helpers(repo, pkg_dirs_arg, reader=reader, ref=reader_ref)
         if pkg_rel not in shell_eb_cache:
             shell_eb_cache[pkg_rel] = _shell_has_error_boundary(reader, cur_ref, repo, pkg_rel, eb_re=pkg_eb_re)
         if pkg_rel not in vue_router_err_cache:
@@ -2196,6 +2634,14 @@ def run_gates(
             added_raw_specs=added_raw_specs,
             allow_deleted_side_effect=allow_deleted_side_effect,
             g4_notes=notes,
+            generated_globs=generated_globs,
+            max_single_file_lines=eff_max_single_file_lines,
+            forbidden_wire_methods=forbidden_wire_rules,
+            safe_fetch_helpers=safe_fetch_helpers,
+            first_party_api_hosts=first_party_api_hosts,
+            gate_allowlist=gate_allowlist,
+            is_frontend=is_frontend_repo,
+            collected_exemptions=collected_exemptions,
         )
         errors.extend(f_errs)
         warnings.extend(f_warns)
@@ -2205,7 +2651,7 @@ def run_gates(
     if replaced_assets:
         errors.extend(_scan_replaced_asset_residuals(repo, reader, cur_ref, use_worktree, replaced_assets))
 
-    # 8. Package-manager-aware repo check:* / lint / typecheck / vue-tsc / tsc Project References
+    # 8. Package-manager-aware repo check:* / lint / typecheck / vue-tsc / tsc Project References (Mode A only)
     pending_checks: List[Dict[str, str]] = []
     if run_repo_checks:
         g8_errs, g8_warns, g8_notes = _run_repo_checks_and_tsc(
@@ -2214,7 +2660,7 @@ def run_gates(
         errors.extend(g8_errs)
         warnings.extend(g8_warns)
         notes.extend(g8_notes)
-    elif tier_info["tier"] in ("T1", "T2"):
+    elif (not audit_mode) and tier_info["tier"] in ("T1", "T2"):
         pending_checks.append({
             "gate": "G8_REPO_CHECKS_NOT_RUN",
             "message": "T1/T2 尚未执行 --run-repo-checks（typecheck/lint/check:*），合并前请补跑",
@@ -2222,12 +2668,136 @@ def run_gates(
 
     _apply_strict_degraded_policy(errors, warnings, notes, strict_degraded)
 
-    gate_map = load_graduated_by_gate(repo=repo)
-    _attach_graduated_postmortems(errors, gate_map, stack_info["stack_tags"], repo=repo, packages=packages)  # type: ignore[arg-type]
-    _attach_graduated_postmortems(warnings, gate_map, stack_info["stack_tags"], repo=repo, packages=packages)  # type: ignore[arg-type]
+    g13_hits = any(str(w.get("gate", "")) == "G13_FORBIDDEN_WIRE_METHOD" for w in warnings)
+    g14_hits = any(str(w.get("gate", "")) == "G14_EXTERNAL_FETCH_NO_REDIRECT" for w in warnings)
+    has_g6_error = any(str(e.get("gate", "")) == "G6_LAZY_IMPORT_AFTER_SIDE_EFFECT" for e in errors)
+    risk_info = classify_risk_domains(
+        changed_files,
+        by_file,
+        diff_matched_domains=diff_matched_domains,
+        stack_tags=stack_info.get("stack_tags", []),  # type: ignore[arg-type]
+        generated_globs=generated_globs,
+        g13_hits=g13_hits,
+        g14_hits=g14_hits,
+        first_party_api_hosts=first_party_api_hosts,
+        safe_fetch_helpers=safe_fetch_helpers,
+    )
+    non_test_loc = int(tier_info.get("loc_changed", 0))  # type: ignore[arg-type]
+    non_ui_logic_loc = compute_non_ui_logic_loc(by_file, generated_globs=generated_globs)
+    test_assertion_net_delta = compute_test_assertion_net_delta(by_file)
+    touched_pkgs = sorted({_pkg_dir_for_file(f, packages) for f in changed_files}) or ["."]  # type: ignore[arg-type]
 
-    # 6. Progressive Postmortem Match (skip on clean T0 fast-lane to honor zero-noise T0 contract)
-    if tier_info["tier"] != "T0" or errors or warnings:
+    will_be_sharded = (non_test_loc > 600 or len(code_files) > 8) and (
+        audit_mode or tier_info["tier"] == "T2" or bool(internal_config_files)
+    )
+    shared_contract_digest = extract_shared_contract_digest(
+        repo,
+        changed_files,
+        by_file,
+        reader,
+        cur_ref,
+        internal_config_files=internal_config_files,
+        generated_globs=generated_globs,
+        include_full_pr_index=will_be_sharded,
+        renamed_new_paths=rename_only_stats.get("renamed_new_paths", []),  # type: ignore[arg-type]
+    )
+
+    manual_probe_proofs = [] if audit_mode else load_valid_manual_proofs(repo)
+    incremental_info = (
+        None
+        if audit_mode
+        else _evaluate_incremental_since_reviewed(
+            repo,
+            requested_sha=since_reviewed,
+            base_sha=str(base_sha) if base_sha else None,
+            head_sha=str(head_sha) if head_sha else None,
+            use_worktree=use_worktree,
+            config_modified=bool(internal_config_files),
+            generated_globs=generated_globs,
+            reader=reader,
+            cur_ref=cur_ref,
+        )
+    )
+
+    audit_sharding = compute_audit_sharding(
+        tier=str(tier_info["tier"]),
+        tier_reasons=tier_info.get("reasons", []),  # type: ignore[arg-type]
+        audit_mode=audit_mode,
+        changed_files=changed_files,
+        internal_config_files=internal_config_files,
+        by_file=by_file,
+        non_test_code_files=len(code_files),
+        non_test_loc=non_test_loc,
+        non_ui_logic_loc=non_ui_logic_loc,
+        touched_packages=touched_pkgs,
+        rename_only_stats=rename_only_stats,
+        warnings=warnings,
+        exemptions=collected_exemptions,
+        risk_info=risk_info,
+        diff_matched_domains=diff_matched_domains,
+        shared_contract_digest=shared_contract_digest,
+        test_assertion_net_delta=test_assertion_net_delta,
+        has_g6_error=has_g6_error,
+        incremental_info=incremental_info,
+    )
+    eff_tier = str(audit_sharding.pop("effective_tier_override", None) or tier_info["tier"])
+    escalation_signals: List[str] = list(audit_sharding.get("escalation_reason") or [])  # type: ignore[arg-type]
+
+    shard_file_map = build_shard_file_map(
+        mode=str(audit_sharding.get("mode", "none")),
+        changed_files=changed_files,
+        by_file=by_file,
+        reader=reader,
+        cur_ref=cur_ref,
+        diff_matched_domains=diff_matched_domains,
+        generated_globs=generated_globs,
+    )
+
+    advisory_gates = sorted({
+        str(w.get("gate", ""))
+        for w in warnings
+        if str(w.get("gate", "")) in (
+            "G12_SINGLE_FILE_BLOAT",
+            "G13_FORBIDDEN_WIRE_METHOD",
+            "G14_EXTERNAL_FETCH_NO_REDIRECT",
+            "G15_TEST_SILENT_RETURN_GUARD",
+        )
+    })
+    l1_signals: Dict[str, object] = {
+        "risk_domains": risk_info["risk_domains"],
+        "diff_matched_domains": diff_matched_domains,
+        "config_modified": bool(internal_config_files),
+        "internal_config_files": internal_config_files,
+        "advisory_gates": advisory_gates,
+        "test_assertion_net_delta": test_assertion_net_delta,
+        "manual_probe_proofs": manual_probe_proofs,
+        "escalation_signals": escalation_signals,
+    }
+
+    gate_map = load_graduated_by_gate(repo=repo, stack_info=stack_info, reader=reader, ref=reader_ref)
+    _attach_graduated_postmortems(
+        errors,
+        gate_map,
+        stack_info["stack_tags"],  # type: ignore[arg-type]
+        repo=repo,
+        packages=packages,  # type: ignore[arg-type]
+        reader=reader,
+        cur_ref=reader_ref,
+        diff_matched_domains=diff_matched_domains,
+    )
+    _attach_graduated_postmortems(
+        warnings,
+        gate_map,
+        stack_info["stack_tags"],  # type: ignore[arg-type]
+        repo=repo,
+        packages=packages,  # type: ignore[arg-type]
+        reader=reader,
+        cur_ref=reader_ref,
+        diff_matched_domains=diff_matched_domains,
+    )
+
+    # 6. Progressive Postmortem Match (L2230 unified with `or bool(escalation_signals)`)
+    if eff_tier != "T0" or errors or warnings or bool(escalation_signals):
         matched_postmortems = match_cases(
             repo,
             str(resolved_base or "auto"),
@@ -2237,6 +2807,9 @@ def run_gates(
             precomputed_diff=(changed_files, diff_text),
             precomputed_stack=stack_info["stack_tags"],  # type: ignore[arg-type]
             precomputed_repo_stack=stack_info,
+            audit_mode=audit_mode,
+            reader=reader,
+            ref=reader_ref,
         )
     else:
         matched_postmortems = []
@@ -2254,6 +2827,24 @@ def run_gates(
     else:
         gate_status = "PASS"
 
+    # Mode A clean-worktree green SHA persistence (strictly forbidden in Mode B or dirty worktree!)
+    if (not audit_mode) and ok and base_sha and head_sha and (
+        record_reviewed_green or (audit_sharding.get("profile") == "T2_FULL" and gate_status == "PASS")
+    ):
+        wrote_ok, wrote_msg = _write_reviewed_green_state(repo, git_current_branch(repo), str(base_sha), str(head_sha))
+        if wrote_ok:
+            notes.append(f"Recorded GREEN review SHA {str(head_sha)[:12]} to {wrote_msg}.")
+        else:
+            notes.append(wrote_msg)
+
+    _append_trial_log(
+        trial_log,
+        tier=eff_tier,
+        profile=str(audit_sharding.get("profile", "none")),
+        escalation_signals=escalation_signals,
+        warnings=warnings,
+    )
+
     return {
         "ok": ok,
         "status": gate_status,
@@ -2261,10 +2852,19 @@ def run_gates(
         "repo_checks_executed": bool(run_repo_checks),
         "pending_checks": pending_checks,
         "base": resolved_base,
+        "base_sha": base_sha,
         "head": "WORKTREE" if use_worktree else head,
+        "head_sha": head_sha,
+        "audit_mode": audit_mode,
         "use_worktree": use_worktree,
-        "tier": tier_info["tier"],
+        "tier": eff_tier,
         "stack_tags": stack_info["stack_tags"],
+        "matched_domains": stack_info.get("matched_domains", []),
+        "exemptions": collected_exemptions,
+        "l1_signals": l1_signals,
+        "audit_sharding": audit_sharding,
+        "shard_file_map": shard_file_map,
+        "shared_contract_digest": shared_contract_digest,
         "changed_files_total": len(changed_files),
         "changed_code_files": len(code_files),
         "error_count": len(errors),
@@ -2284,9 +2884,14 @@ def main() -> None:
     wt_group = ap.add_mutually_exclusive_group()
     wt_group.add_argument("--worktree", action="store_true", help="Force scanning staged/unstaged/untracked working tree")
     wt_group.add_argument("--no-worktree", action="store_true", help="Scan committed base...head diff only")
+    ap.add_argument(
+        "--audit-mode",
+        action="store_true",
+        help="Mode B strict read-only PR audit (forbids --worktree/--run-repo-checks/--since-reviewed; requires resolvable SHA)",
+    )
     ap.add_argument("--mid", action="store_true", help="Sub-second Mid-Write single-file check mode")
     ap.add_argument("--file", action="append", default=[], help="Relative file path(s) to check in --mid mode")
-    ap.add_argument("--max-code-files", type=int, default=15, help="Soft limit for atomic PR code files")
+    ap.add_argument("--max-code-files", type=int, default=None, help="Soft limit for atomic PR code files (CLI > config > 15)")
     ap.add_argument(
         "--run-repo-checks",
         action="store_true",
@@ -2302,9 +2907,29 @@ def main() -> None:
         action="store_true",
         help="Exempt intentional removal of legacy side-effect imports (G4) when retiring old modules/libraries",
     )
+    ap.add_argument(
+        "--since-reviewed",
+        nargs="?",
+        const="auto",
+        default=None,
+        help="Mode A incremental re-push against last GREEN reviewed SHA (omit SHA or pass 'auto' to read .git/code-guard-state.json)",
+    )
+    ap.add_argument(
+        "--record-reviewed-green",
+        action="store_true",
+        help="Record current clean-worktree HEAD SHA as GREEN in .git/code-guard-state.json (Mode A only)",
+    )
+    ap.add_argument("--trial-log", default="", help="Append compact JSONL telemetry row for 3-5 day trial rollout")
     ap.add_argument("--tier", choices=["auto", "T0", "T1", "T2"], default="auto", help="Override automatic risk tier")
     ap.add_argument("--json", action="store_true", help="Print JSON output")
     args = ap.parse_args()
+
+    if args.audit_mode and (args.worktree or args.run_repo_checks or args.since_reviewed is not None or args.record_reviewed_green):
+        print(
+            "ERROR: --audit-mode cannot be combined with --worktree, --run-repo-checks, --since-reviewed, or --record-reviewed-green.",
+            file=sys.stderr,
+        )
+        sys.exit(2)
 
     repo = Path(args.repo).resolve()
     if args.mid:
@@ -2318,7 +2943,7 @@ def main() -> None:
             allow_deleted_side_effect=args.allow_deleted_side_effect,
         )
     else:
-        wt_flag: Optional[bool] = True if args.worktree else (False if args.no_worktree else None)
+        wt_flag: Optional[bool] = True if args.worktree else (False if (args.no_worktree or args.audit_mode) else None)
         res = run_gates(
             repo,
             args.base,
@@ -2329,13 +2954,17 @@ def main() -> None:
             override_tier=args.tier,
             strict_degraded=args.strict_degraded,
             allow_deleted_side_effect=args.allow_deleted_side_effect,
+            audit_mode=args.audit_mode,
+            since_reviewed=args.since_reviewed,
+            record_reviewed_green=args.record_reviewed_green,
+            trial_log=args.trial_log or None,
         )
 
     if args.json:
         print(json.dumps(res, indent=2, ensure_ascii=False))
     else:
         pending_checks = res.get("pending_checks") or []
-        if res.get("status") in ("INVALID_REPO", "FILE_NOT_FOUND"):
+        if res.get("status") in ("INVALID_REPO", "FILE_NOT_FOUND", "AUDIT_SHA_UNRESOLVED", "INVALID_ARGS"):
             status = str(res["status"])
         elif not res["ok"]:
             status = "BLOCKED"
@@ -2344,7 +2973,7 @@ def main() -> None:
         else:
             status = "PASS"
         tier_str = f" | tier={res['tier']}" if res.get("tier") else ""
-        mode_str = " [MID]" if res.get("mode") == "mid" else ""
+        mode_str = " [MID]" if res.get("mode") == "mid" else (" [AUDIT]" if res.get("audit_mode") else "")
         pending_str = f" | pending_checks={len(pending_checks)}" if pending_checks else ""
         print(
             f"L1 PR GATE{mode_str}: {status}{tier_str} | files={res['changed_files_total']} "
@@ -2382,8 +3011,10 @@ def main() -> None:
             print("\n=== MATCHED HISTORICAL POSTMORTEMS (Top-K Progressive Recall) ===")
             for pm in res["matched_postmortems"]:
                 print(f"  [{pm['severity']}] {pm['id']} ({pm['domain']}): {pm['one_liner']}")
+                if pm.get("fix_hint"):
+                    print(f"      fix_hint: {pm['fix_hint']}")
                 print(f"      doc: {pm['doc_path']}")
-    if res.get("status") in ("INVALID_REPO", "FILE_NOT_FOUND"):
+    if res.get("status") in ("INVALID_REPO", "FILE_NOT_FOUND", "AUDIT_SHA_UNRESOLVED", "INVALID_ARGS"):
         sys.exit(2)
     if not res["ok"]:
         sys.exit(1)

@@ -63,44 +63,81 @@ def strip_jsonc_comments(text: str) -> str:
     return re.sub(r",(\s*[}\]])", r"\1", no_comments)
 
 
-def parse_jsonc_file(path: Path) -> Dict[str, object]:
+def parse_jsonc_text(raw: str) -> Dict[str, object]:
     try:
-        raw = path.read_text(encoding="utf-8", errors="replace")
         data = json.loads(strip_jsonc_comments(raw))
         return data if isinstance(data, dict) else {}
-    except (OSError, json.JSONDecodeError):
+    except json.JSONDecodeError:
         return {}
 
 
-def load_tsconfig_path_aliases(repo: Path) -> List[Tuple[str, str, str]]:
+def parse_jsonc_file(path: Path) -> Dict[str, object]:
+    try:
+        raw = path.read_text(encoding="utf-8", errors="replace")
+        return parse_jsonc_text(raw)
+    except OSError:
+        return {}
+
+
+def load_tsconfig_path_aliases(
+    repo: Path,
+    *,
+    reader: Optional[RepoReader] = None,
+    ref: Optional[str] = None,
+) -> List[Tuple[str, str, str]]:
     """Parse tsconfig*.json compilerOptions.paths across root and monorepo sub-packages.
 
-    Returns list of (pkg_prefix, alias_key, target_prefix) sorted by most specific pkg_prefix first.
-    Wildcard keys retain trailing '*' (e.g. '#utils/*') so exact vs prefix aliases never collide.
+    When `reader` is provided with a git ref or `audit_mode=True`, reads strictly via `reader`
+    so dirty local tsconfig files never leak into Mode B audits.
     """
     aliases: List[Tuple[str, str, str]] = []
-    candidates: List[Path] = []
-    for glob_pat in (
-        "tsconfig*.json",
-        "apps/*/tsconfig*.json",
-        "packages/*/tsconfig*.json",
-        "web/*/tsconfig*.json",
-        "libs/*/tsconfig*.json",
-    ):
-        candidates.extend(sorted(repo.glob(glob_pat)))
-    for pkg_json in _find_workspace_package_jsons(repo):
-        candidates.extend(sorted(pkg_json.parent.glob("tsconfig*.json")))
+    use_r = reader is not None and (reader.audit_mode or (ref is not None and ref != "WORKTREE"))
+    candidate_rels: List[str] = []
+    if use_r and reader is not None:
+        for glob_pat in (
+            "tsconfig*.json",
+            "apps/*/tsconfig*.json",
+            "packages/*/tsconfig*.json",
+            "web/*/tsconfig*.json",
+            "libs/*/tsconfig*.json",
+        ):
+            candidate_rels.extend(reader.glob_paths(glob_pat, ref))
+        for pkg_json in _find_workspace_package_jsons(repo, reader=reader, ref=ref):
+            pkg_rel_dir = os.path.relpath(str(pkg_json.parent), str(repo)).replace("\\", "/")
+            pat = "tsconfig*.json" if pkg_rel_dir in ("", ".") else f"{pkg_rel_dir}/tsconfig*.json"
+            candidate_rels.extend(reader.glob_paths(pat, ref))
+    else:
+        for glob_pat in (
+            "tsconfig*.json",
+            "apps/*/tsconfig*.json",
+            "packages/*/tsconfig*.json",
+            "web/*/tsconfig*.json",
+            "libs/*/tsconfig*.json",
+        ):
+            for p in sorted(repo.glob(glob_pat)):
+                if p.is_file():
+                    candidate_rels.append(os.path.relpath(str(p), str(repo)).replace("\\", "/"))
+        for pkg_json in _find_workspace_package_jsons(repo):
+            for p in sorted(pkg_json.parent.glob("tsconfig*.json")):
+                if p.is_file():
+                    candidate_rels.append(os.path.relpath(str(p), str(repo)).replace("\\", "/"))
 
-    seen_files: Set[Path] = set()
-    for cfg_path in candidates:
-        try:
-            rp = cfg_path.resolve()
-        except OSError:
+    seen_rels: Set[str] = set()
+    for raw_rel in candidate_rels:
+        rel_cfg = _strip_dot_slash(raw_rel)
+        if rel_cfg in seen_rels:
             continue
-        if rp in seen_files or not cfg_path.is_file():
-            continue
-        seen_files.add(rp)
-        data = parse_jsonc_file(cfg_path)
+        seen_rels.add(rel_cfg)
+        if use_r and reader is not None:
+            raw_txt = reader.read(ref, rel_cfg)
+            if not raw_txt:
+                continue
+            data = parse_jsonc_text(raw_txt)
+        else:
+            cfg_path = repo / rel_cfg
+            if not cfg_path.is_file():
+                continue
+            data = parse_jsonc_file(cfg_path)
         comp = data.get("compilerOptions")
         if not isinstance(comp, dict):
             continue
@@ -108,7 +145,9 @@ def load_tsconfig_path_aliases(repo: Path) -> List[Tuple[str, str, str]]:
         if not isinstance(paths, dict):
             continue
         base_url = str(comp.get("baseUrl", ".")).strip() or "."
-        pkg_dir = os.path.relpath(str(cfg_path.parent), str(repo)).replace("\\", "/")
+        pkg_dir = str(Path(rel_cfg).parent).replace("\\", "/")
+        if pkg_dir in ("", "."):
+            pkg_dir = "."
         pkg_prefix = "" if pkg_dir == "." else pkg_dir.rstrip("/") + "/"
 
         for raw_key, raw_targets in paths.items():
@@ -137,9 +176,15 @@ def resolve_tsconfig_paths_alias(
     aliases: Optional[Sequence[Tuple[str, str, str]]] = None,
     *,
     repo: Optional[Path] = None,
+    reader: Optional[RepoReader] = None,
+    ref: Optional[str] = None,
 ) -> Optional[str]:
     """Resolve a module specifier via tsconfig compilerOptions.paths."""
-    eff_aliases = list(aliases) if aliases is not None else (load_tsconfig_path_aliases(repo) if repo is not None else [])
+    eff_aliases = (
+        list(aliases)
+        if aliases is not None
+        else (load_tsconfig_path_aliases(repo, reader=reader, ref=ref) if repo is not None else [])
+    )
     if not eff_aliases or not spec:
         return None
     norm_importer = _strip_dot_slash(importer_rel)
@@ -858,6 +903,17 @@ def collect_reachable_local_modules(
     return visited
 
 
+def _collect_fn_header_ctx(stripped_lines: Sequence[str], idx: int, before_brace: str, max_lookback: int = 16) -> str:
+    """Collect multi-line TS/JS function header up to `max_lookback` lines, stopping at prior closed statements."""
+    kept: List[str] = [before_brace]
+    for prev_i in range(idx - 1, max(-1, idx - max_lookback - 1), -1):
+        pl = stripped_lines[prev_i]
+        if pl.rstrip().endswith(("}", ";", "{")):
+            break
+        kept.append(pl)
+    return "\n".join(reversed(kept))
+
+
 def _is_fn_opening_brace(stripped_lines: Sequence[str], idx: int, c_idx: int) -> bool:
     before_brace = stripped_lines[idx][:c_idx + 1]
     if re.search(
@@ -865,17 +921,17 @@ def _is_fn_opening_brace(stripped_lines: Sequence[str], idx: int, c_idx: int) ->
         before_brace,
     ):
         return False
-    prev_lines = list(stripped_lines[max(0, idx - 2):idx])
-    header_ctx = "\n".join(prev_lines + [before_brace])
-    seg = header_ctx.rsplit(";", 1)[-1]
-    if re.search(r"=>\s*\{\s*$", seg):
+    if re.search(r"(?:(?<!=)=|return|\(|,|\[|\?)\s*\{\s*$", before_brace):
+        return False
+    header_ctx = _collect_fn_header_ctx(stripped_lines, idx, before_brace)
+    if re.search(r"=>\s*\{\s*$", header_ctx):
         return True
-    if re.search(r"\bfunction\b(?:[^;{]|\([^)]*\))*\)\s*(?::[^;{]*)?\{\s*$", seg):
+    if re.search(r"\bfunction\b[\s\S]*\)\s*(?::[\s\S]*)?\{\s*$", header_ctx):
         return True
     return bool(
         re.search(
-            r"(?:^|[\n;])\s*(?:export\s+(?:default\s+)?)?(?:async\s+)?(?:public\s+|private\s+|protected\s+)?(?:static\s+)?(?!if\b|for\b|while\b|switch\b|catch\b)[A-Za-z_$][\w$]*\s*(?:<[^>]*>)?\s*\([^;]*\)\s*(?::[^;{]*)?\{\s*$",
-            before_brace,
+            r"(?:^|[\n;])\s*(?:export\s+(?:default\s+)?)?(?:async\s+)?(?:public\s+|private\s+|protected\s+)?(?:static\s+)?(?!if\b|for\b|while\b|switch\b|catch\b)[A-Za-z_$][\w$]*\s*(?:<[^>]*>)?\s*\([\s\S]*\)\s*(?::[\s\S]*)?\{\s*$",
+            header_ctx,
         )
     )
 
@@ -1164,8 +1220,7 @@ def _find_enclosing_function_header(
                     brace_balance -= 1
                     continue
                 before_brace = line[:c_idx + 1]
-                prev_lines = list(stripped_lines[max(0, idx - 2):idx])
-                header_ctx = "\n".join(prev_lines + [before_brace])
+                header_ctx = _collect_fn_header_ctx(stripped_lines, idx, before_brace)
                 if re.search(
                     r"(?:^|[\n;{}])\s*(?:else\s+)?(?:if|for|while|switch|try|catch|finally|do)\b[^{]*\{\s*$",
                     before_brace,
@@ -1176,7 +1231,7 @@ def _find_enclosing_function_header(
                     or re.search(r"\bfunction\b[\s\S]*\)\s*(?::[\s\S]*)?\{\s*$", header_ctx)
                     or re.search(
                         r"(?:^|[\n;])\s*(?:export\s+(?:default\s+)?)?(?:async\s+)?(?:public\s+|private\s+|protected\s+)?(?!if\b|for\b|while\b|switch\b|catch\b)[A-Za-z_$][\w$]*\s*(?:<[^>]*>)?\s*\([\s\S]*\)\s*(?::[\s\S]*)?\{\s*$",
-                        before_brace,
+                        header_ctx,
                     )
                 )
                 if is_fn_body:
@@ -1477,3 +1532,110 @@ def line_in_ranges(lineno: int, ranges: Sequence[Tuple[int, int]]) -> bool:
         if lo <= lineno <= hi:
             return True
     return False
+
+
+_TEST_CALL_START_RE = re.compile(
+    r"(?<![.\w$])(it|test)(?:\.(?:only|skip|concurrent|todo|fails|each))*\s*\("
+)
+_TEST_EACH_START_RE = re.compile(r"(?<![.\w$])(it|test)(?:\.(?:only|skip|concurrent))?\.each\b")
+
+
+def _iter_test_blocks(masked_lines: Sequence[str]) -> List[Tuple[int, int, str]]:
+    """Full-file paren/brace scanner locating arbitrary-length `it`/`test`/`.each` callback bodies.
+
+    Input `masked_lines` MUST come from `strip_comments_and_strings(src).splitlines()` so strings,
+    regexes, and comments never corrupt paren/brace depth. Excludes `beforeEach`/`afterEach`/`describe`.
+    Returns 1-based inclusive `(start_ln, end_ln, kind)` spans for each test callback body.
+    """
+    text = "\n".join(masked_lines)
+    if not text:
+        return []
+    line_starts: List[int] = [0]
+    for i, ch in enumerate(text):
+        if ch == "\n":
+            line_starts.append(i + 1)
+
+    def _pos_to_line(pos: int) -> int:
+        lo, hi = 0, len(line_starts) - 1
+        while lo <= hi:
+            mid = (lo + hi) // 2
+            if line_starts[mid] <= pos:
+                lo = mid + 1
+            else:
+                hi = mid - 1
+        return hi + 1
+
+    n = len(text)
+    blocks: List[Tuple[int, int, str]] = []
+    seen_spans: Set[Tuple[int, int]] = set()
+
+    for m in _TEST_CALL_START_RE.finditer(text):
+        full_match = m.group(0)
+        kind = m.group(1)
+        if ".todo" in full_match:
+            continue
+        open_paren = text.find("(", m.start())
+        if open_paren == -1:
+            continue
+
+        is_each = bool(_TEST_EACH_START_RE.match(text[m.start():m.end()]))
+        cur_paren = open_paren
+        if is_each:
+            # Skip first `.each(...)` table argument list, then locate the second `(...)` call
+            p_depth = 0
+            idx = cur_paren
+            while idx < n:
+                c = text[idx]
+                if c == "(":
+                    p_depth += 1
+                elif c == ")":
+                    p_depth -= 1
+                    if p_depth == 0:
+                        idx += 1
+                        break
+                idx += 1
+            while idx < n and text[idx] in " \t\r\n":
+                idx += 1
+            if idx >= n or text[idx] != "(":
+                continue
+            cur_paren = idx
+
+        # Scan inside the test(...) call arguments to find its callback body `{ ... }`
+        p_depth = 0
+        b_depth = 0
+        idx = cur_paren
+        body_open: Optional[int] = None
+        body_close: Optional[int] = None
+        while idx < n:
+            c = text[idx]
+            if c == "(":
+                p_depth += 1
+            elif c == ")":
+                p_depth -= 1
+                if p_depth == 0:
+                    break
+            elif c == "{":
+                if b_depth == 0 and p_depth == 1:
+                    # Verify this `{` opens a callback function body (preceded by `=>` or `function`)
+                    lookback = text[max(cur_paren, idx - 120):idx]
+                    if "=>" in lookback or re.search(r"\bfunction\b", lookback):
+                        body_open = idx
+                b_depth += 1
+            elif c == "}":
+                if b_depth > 0:
+                    b_depth -= 1
+                    if b_depth == 0 and body_open is not None:
+                        body_close = idx
+                        break
+            idx += 1
+
+        if body_open is not None and body_close is not None:
+            start_ln = _pos_to_line(body_open)
+            end_ln = _pos_to_line(body_close)
+            span = (start_ln, end_ln)
+            if span not in seen_spans:
+                seen_spans.add(span)
+                blocks.append((start_ln, end_ln, f"{kind}.each" if is_each else kind))
+
+    blocks.sort(key=lambda item: (item[0], item[1]))
+    return blocks

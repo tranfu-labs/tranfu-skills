@@ -1517,6 +1517,74 @@
       "l1_check": "Replay tests for WSOL wrap/close (plus third-party refund negative case), authority vs multisigAuthority sole-signer matching, and read-only/zero-transfer attribution counterexamples",
       "doc": "cases/state-ui/PM-20261223-solana-wsol-accounting-and-attribution-roles.md",
       "created_at": "2026-12-23"
+    },
+    {
+      "id": "PM-20261224-offchain-fetch-manual-redirect-and-image-ssrf",
+      "domain": "side-effects",
+      "severity": "P1",
+      "scope": "universal",
+      "stack_tags": [],
+      "status": "active",
+      "cluster": "offchain-fetch-redirect-ssrf",
+      "one_liner": "Fetching user/issuer-controlled off-chain URLs without redirect:'manual' and credentials:'omit' lets HTTP redirects probe localhost/private targets before response.url checks run, and image URL sanitizers must also block private/IPv6 hosts and user:pass@ credentials.",
+      "file_globs": [
+        "**/*logo*.ts",
+        "**/*metadata*.ts",
+        "**/*fetch*.ts",
+        "**/*image*.ts"
+      ],
+      "diff_patterns": [
+        "redirect:\\s*['\"]manual|isSafeOffchainFetchUrl|sanitizeImageUrl|fetchOffchain"
+      ],
+      "keywords": [
+        "ssrf",
+        "redirect",
+        "manual",
+        "credentials",
+        "omit",
+        "offchain",
+        "metadata",
+        "image",
+        "sanitizeImageUrl"
+      ],
+      "l1_check": "partial: run_pr_gate.py:G14_EXTERNAL_FETCH_NO_REDIRECT (redirect/credentials/SSRF warning; 3xx hop & image sanitizer enforced via unit tests & L2)",
+      "doc": "cases/side-effects/PM-20261224-offchain-fetch-manual-redirect-and-image-ssrf.md",
+      "created_at": "2026-12-24"
+    },
+    {
+      "id": "PM-20261224-solana-rpc-wire-method-genesis-and-ata",
+      "domain": "async-resilience",
+      "severity": "P1",
+      "scope": "stack",
+      "stack_tags": [
+        "solana",
+        "web3"
+      ],
+      "status": "active",
+      "cluster": "solana-rpc-wire-and-cluster-truth",
+      "one_liner": "Raw Solana JSON-RPC clients fail with -32601 when sending SDK method getParsedTokenAccountsByOwner instead of getTokenAccountsByOwner+jsonParsed; proxy -dev hostnames can return Mainnet genesisHash; and omitting canonical ATA derivation or per-mint account validation corrupts spendable balances.",
+      "file_globs": [
+        "**/*rpc*.ts",
+        "**/*wallet*.ts",
+        "**/*solana*.ts",
+        "**/*balance*.ts"
+      ],
+      "diff_patterns": [
+        "getParsedTokenAccountsByOwner|getTokenAccountsByOwner|getGenesisHash|resolvePrimaryAta"
+      ],
+      "keywords": [
+        "solana",
+        "json-rpc",
+        "getTokenAccountsByOwner",
+        "getParsedTokenAccountsByOwner",
+        "getGenesisHash",
+        "clusterScope",
+        "ATA",
+        "token2022"
+      ],
+      "l1_check": "partial: run_pr_gate.py:G13_FORBIDDEN_WIRE_METHOD (wire method literal warning; genesis/ATA/account validation enforced via unit tests & L2)",
+      "doc": "cases/async-resilience/PM-20261224-solana-rpc-wire-method-genesis-and-ata.md",
+      "created_at": "2026-12-24"
     }
   ]
 }

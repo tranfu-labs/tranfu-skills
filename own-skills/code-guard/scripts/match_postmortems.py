@@ -32,9 +32,16 @@ from _lib.config import (
     SKILL_ROOT,
     discover_domain_packs,
     read_config_extra_stack_tags,
+    read_config_generated_globs,
     resolve_repo_postmortem_indices,
 )
-from _lib.git_env import collect_diff_context
+from _lib.diff_utils import (
+    collect_clean_added_code,
+    collect_clean_modified_code,
+    detect_ui_micro_edit_files,
+    parse_diff_by_file,
+)
+from _lib.git_env import RepoReader, _strip_dot_slash, collect_diff_context
 from detect_stack import detect_repo_stack
 
 DEFAULT_INDEX_PATH = SKILL_ROOT / "postmortems" / "index.json"
@@ -160,9 +167,11 @@ def _get_domain_rules() -> Tuple[Set[str], Dict[str, Set[str]], List[Tuple[str, 
             if al_l:
                 aliases[al_l] = {dom}
                 exclusive_tags.add(al_l)
-        kws = [str(k).lower() for k in dpack.get("detect_keywords", []) if str(k).strip()]
-        if kws:
-            rx = re.compile(r"(?<![a-z0-9_])(?:" + "|".join(re.escape(k) for k in kws) + r")(?![a-z0-9_])")
+        kws = [str(k).lower() for k in (dpack.get("detect_keywords") or []) if str(k).strip()]
+        strong_kws = [str(k).lower() for k in (dpack.get("detect_strong_keywords") or []) if str(k).strip()]
+        merged_kws = sorted(set(kws) | set(strong_kws))
+        if merged_kws:
+            rx = re.compile(r"(?<![a-z0-9_])(?:" + "|".join(re.escape(k) for k in merged_kws) + r")(?![a-z0-9_])")
             keyword_detectors.append((dom, rx))
     _DOMAIN_RULES_CACHE = (exclusive_tags, aliases, keyword_detectors)
     return _DOMAIN_RULES_CACHE
@@ -392,19 +401,26 @@ def infer_query_stack(extra_keywords: Sequence[str], files: Sequence[str]) -> Tu
 def _read_config_extra_stack_tags(
     repo: Optional[Path],
     scoped_packages: Optional[Sequence[str]] = None,
+    *,
+    reader: Optional[RepoReader] = None,
+    ref: Optional[str] = None,
 ) -> Set[str]:
-    """Load optional custom stack tags from <repo>/.pr-gate/config.json (and touched subpkg configs)."""
+    """Load optional custom stack tags from <repo>/.code-guard/config.json (compat .pr-gate/)."""
     if repo is None:
         return set()
-    return expand_stack_tags(read_config_extra_stack_tags(repo, scoped_packages))
+    return expand_stack_tags(read_config_extra_stack_tags(repo, scoped_packages, reader=reader, ref=ref))
 
 
 def _load_repo_extra_stack_tags(
     repo: Path,
     repo_stack: Optional[Dict[str, object]],
     candidate_tags: Optional[Set[str]] = None,
+    *,
+    reader: Optional[RepoReader] = None,
+    ref: Optional[str] = None,
 ) -> Set[str]:
-    """Derive repo-scoped custom stack tags from .pr-gate/config.json and touched package.json deps."""
+    """Derive repo-scoped custom stack tags from .code-guard/config.json and touched package.json deps."""
+    use_r = reader is not None and (reader.audit_mode or (ref is not None and ref != "WORKTREE"))
     scoped_pkgs_raw = repo_stack.get("scoped_packages") if isinstance(repo_stack, dict) else None
     scoped_pkgs: List[str] = [str(x) for x in scoped_pkgs_raw] if isinstance(scoped_pkgs_raw, list) else []
     packages = repo_stack.get("packages") if isinstance(repo_stack, dict) else None
@@ -415,7 +431,7 @@ def _load_repo_extra_stack_tags(
             for p in packages
             if isinstance(p, dict) and str(p.get("rel_dir", ".")) != "."
         ]
-    extra = _read_config_extra_stack_tags(repo, cfg_pkg_dirs or None)
+    extra = _read_config_extra_stack_tags(repo, cfg_pkg_dirs or None, reader=reader, ref=ref)
 
     if not isinstance(packages, list) or not packages:
         return extra
@@ -438,12 +454,18 @@ def _load_repo_extra_stack_tags(
             extra.add(mapped)
 
     # Keep rollup strictly independent from vite: activate only when repo explicitly uses rollup
-    rollup_dirs = [repo] + [repo / d for d in cfg_pkg_dirs if d and d != "."]
-    if "rollup" in scoped_deps_lower or any(
-        (rdir / cfg).is_file()
-        for rdir in rollup_dirs
-        for cfg in ("rollup.config.js", "rollup.config.mjs", "rollup.config.cjs", "rollup.config.ts")
-    ):
+    rollup_cfgs = ("rollup.config.js", "rollup.config.mjs", "rollup.config.cjs", "rollup.config.ts")
+    if use_r and reader is not None:
+        rollup_rel_dirs = [""] + [d.strip("/") for d in cfg_pkg_dirs if d and d != "."]
+        has_rollup_cfg = any(
+            reader.exists(f"{rd}/{cfg}" if rd else cfg, ref)
+            for rd in rollup_rel_dirs
+            for cfg in rollup_cfgs
+        )
+    else:
+        rollup_dirs = [repo] + [repo / d for d in cfg_pkg_dirs if d and d != "."]
+        has_rollup_cfg = any((rdir / cfg).is_file() for rdir in rollup_dirs for cfg in rollup_cfgs)
+    if "rollup" in scoped_deps_lower or has_rollup_cfg:
         extra.add("rollup")
 
     if candidate_tags:
@@ -986,16 +1008,81 @@ def score_case(
     return total_score, reasons
 
 
-def _load_index_entries(index_path: Path, is_local_repo: bool = False) -> List[Tuple[Dict[str, object], Path, bool]]:
-    if not index_path.is_file():
-        return []
-    try:
-        data = json.loads(index_path.read_text(encoding="utf-8", errors="replace"))
-    except (OSError, json.JSONDecodeError):
-        return []
+SHARD_DOMAIN_MAP: Dict[str, Set[str]] = {
+    "A": {"domain-logic", "async-resilience", "state-sync", "data-integrity", "precision", "protocol-contract", "db-migration", "security-auth"},
+    "B": {"security", "security-auth", "async-resilience", "build-cache-assets", "i18n-routing", "rendering-hydration", "performance", "cache-storage", "side-effects"},
+    "C": {"testing", "compat-projection", "type-safety", "state-sync", "domain-logic", "anti-bypass"},
+}
+
+
+def _extract_fix_hint(
+    base_dir: Path,
+    doc_rel: str,
+    *,
+    is_local_repo: bool = False,
+    reader: Optional[RepoReader] = None,
+    ref: Optional[str] = None,
+    repo: Optional[Path] = None,
+) -> str:
+    """Read-only extraction of `**Fix Pattern**:` (<= 160 chars) from matched case Markdown (0 index.json schema change)."""
+    if not doc_rel:
+        return ""
+    text: Optional[str] = None
+    use_r = is_local_repo and reader is not None and repo is not None and (
+        reader.audit_mode or (ref is not None and ref != "WORKTREE")
+    )
+    if use_r and reader is not None and repo is not None:
+        try:
+            rel_base = str(base_dir.resolve().relative_to(repo.resolve())).replace("\\", "/")
+            rel_doc = _strip_dot_slash(f"{rel_base}/{doc_rel}")
+            text = reader.read(ref, rel_doc)
+        except ValueError:
+            text = None
+    else:
+        doc_path = base_dir / doc_rel
+        if doc_path.is_file():
+            try:
+                text = doc_path.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                text = None
+    if not text:
+        return ""
+    m = re.search(r"(?:\*\*Fix Pattern\*\*|###?\s*Fix Pattern)\s*:?\s*(.+?)(?:\n\s*-\s*\*\*|\n##|\Z)", text, re.DOTALL | re.IGNORECASE)
+    if not m:
+        return ""
+    snippet = re.sub(r"\s+", " ", m.group(1)).strip().lstrip("1.").strip("-* ").strip()
+    return snippet[:160]
+
+
+def _load_index_entries(
+    index_path: Path,
+    is_local_repo: bool = False,
+    *,
+    reader: Optional[RepoReader] = None,
+    ref: Optional[str] = None,
+    repo: Optional[Path] = None,
+) -> List[Tuple[Dict[str, object], Path, bool]]:
+    use_r = is_local_repo and reader is not None and repo is not None and (
+        reader.audit_mode or (ref is not None and ref != "WORKTREE")
+    )
+    if use_r and reader is not None and repo is not None:
+        try:
+            rel_idx = _strip_dot_slash(str(index_path.resolve().relative_to(repo.resolve())).replace("\\", "/"))
+        except ValueError:
+            return []
+        data = reader.read_json(rel_idx, ref)
+        if not data:
+            return []
+    else:
+        if not index_path.is_file():
+            return []
+        try:
+            data = json.loads(index_path.read_text(encoding="utf-8", errors="replace"))
+        except (OSError, json.JSONDecodeError):
+            return []
     base_dir = index_path.parent
     out: List[Tuple[Dict[str, object], Path, bool]] = []
-    for c in data.get("cases", []):
+    for c in data.get("cases", []):  # type: ignore[union-attr]
         if isinstance(c, dict) and c.get("id"):
             out.append((c, base_dir, is_local_repo))
     return out
@@ -1005,19 +1092,18 @@ def load_graduated_by_gate(
     index_path: Optional[Path] = None,
     repo: Optional[Path] = None,
     active_stack: Optional[Sequence[str]] = None,
+    *,
+    stack_info: Optional[Dict[str, object]] = None,
+    reader: Optional[RepoReader] = None,
+    ref: Optional[str] = None,
 ) -> Dict[str, List[Dict[str, object]]]:
-    """Map L1 gate IDs (e.g. G3_LAZY_NO_ERROR_BOUNDARY) to active/compiled_to_l1 postmortems.
-
-    Filters out archived/deprecated/retired statuses and non-local repo-scoped entries,
-    deduplicates by ID (preferring repo-local overlay), and enforces stack_tags compatibility
-    whenever active_stack is supplied.
-    """
+    """Map L1 gate IDs to active/compiled_to_l1 postmortems (uses passed stack_info/reader to avoid redundant disk reads)."""
     primary_idx = index_path or DEFAULT_INDEX_PATH
     entries = _load_index_entries(primary_idx, is_local_repo=False)
     if repo is not None:
-        for local_idx in resolve_repo_postmortem_indices(repo):
+        for local_idx in resolve_repo_postmortem_indices(repo, reader=reader, ref=ref):
             if local_idx.resolve() != primary_idx.resolve():
-                entries.extend(_load_index_entries(local_idx, is_local_repo=True))
+                entries.extend(_load_index_entries(local_idx, is_local_repo=True, reader=reader, ref=ref, repo=repo))
 
     deduped_by_id: Dict[str, Tuple[Dict[str, object], Path, bool]] = {}
     for entry in entries:
@@ -1027,11 +1113,13 @@ def load_graduated_by_gate(
 
     eff_filter: Optional[Set[str]] = expand_stack_tags(active_stack) if active_stack is not None else None
     if eff_filter is not None and repo is not None:
-        grad_repo_stack = detect_repo_stack(repo)
+        grad_repo_stack = stack_info if stack_info is not None else detect_repo_stack(repo, reader=reader, ref=ref)
         if grad_repo_stack.get("is_monorepo"):
-            eff_filter.update(_read_config_extra_stack_tags(repo, None))
+            eff_filter.update(_read_config_extra_stack_tags(repo, None, reader=reader, ref=ref))
         else:
-            eff_filter.update(_load_repo_extra_stack_tags(repo, grad_repo_stack))
+            eff_filter.update(_load_repo_extra_stack_tags(repo, grad_repo_stack, reader=reader, ref=ref))
+        for dom in grad_repo_stack.get("diff_matched_domains", []) or []:
+            eff_filter.add(str(dom).lower())
     gate_map: Dict[str, List[Dict[str, object]]] = {}
     gate_re = re.compile(r"\bG\d+_[A-Z0-9_]+\b")
     for case, base_dir, is_local in deduped_by_id.values():
@@ -1084,10 +1172,18 @@ def match_cases(
     precomputed_stack: Optional[Sequence[str]] = None,
     precomputed_repo_stack: Optional[Dict[str, object]] = None,
     diff_text_override: Optional[str] = None,
+    audit_mode: bool = False,
+    reader: Optional[RepoReader] = None,
+    ref: Optional[str] = None,
+    shard: str = "all",
 ) -> List[Dict[str, object]]:
-    """Match Top-K active, stack-compatible, cluster-diverse historical postmortems."""
+    """Match Top-K active, stack-compatible, cluster-diverse historical postmortems with optional shard & fix_hint."""
+    if audit_mode and worktree is True:
+        raise ValueError("--audit-mode cannot be combined with --worktree.")
     files: List[str] = list(extra_files or [])
     diff_text = ""
+    eff_reader = reader
+    eff_ref = ref
 
     if precomputed_diff is not None:
         p_files, p_diff = precomputed_diff
@@ -1096,9 +1192,21 @@ def match_cases(
     elif diff_text_override is not None:
         diff_text = diff_text_override
     elif repo is not None:
-        diff_ctx = collect_diff_context(repo, base=base, head=head, worktree=worktree)
+        eff_wt = False if audit_mode else worktree
+        strict_refs = bool(audit_mode or (base.strip().lower() != "auto" and eff_wt is False))
+        diff_ctx = collect_diff_context(repo, base=base, head=head, worktree=eff_wt, strict_refs=strict_refs)
+        if diff_ctx.get("ref_error"):
+            raise RuntimeError(str(diff_ctx["ref_error"]))
         files = sorted(set(files) | set(diff_ctx.get("changed_files", [])))
         diff_text = str(diff_ctx.get("diff_text", ""))
+        use_wt = bool(diff_ctx.get("use_worktree"))
+        if eff_ref is None:
+            eff_ref = None if use_wt else str(diff_ctx.get("head_sha") or head)
+        if eff_reader is None:
+            eff_reader = RepoReader(repo, ref=eff_ref, audit_mode=audit_mode)
+
+    if repo is not None and eff_reader is None and audit_mode:
+        eff_reader = RepoReader(repo, ref=eff_ref or head, audit_mode=True)
 
     repo_stack: Optional[Dict[str, object]] = precomputed_repo_stack
     if stack_override:
@@ -1109,7 +1217,28 @@ def match_cases(
         strict_stack = True
     elif repo is not None:
         if repo_stack is None:
-            repo_stack = detect_repo_stack(repo, scope_files=files or None)
+            gen_globs = read_config_generated_globs(repo, reader=eff_reader, ref=eff_ref)
+            by_file = parse_diff_by_file(diff_text) if diff_text else {}
+            ui_micro = detect_ui_micro_edit_files(diff_text, generated_globs=gen_globs, max_lines=30) if diff_text else set()
+            r_for_clean = eff_reader or RepoReader(repo)
+            cur_ref_clean = eff_ref or ("WORKTREE" if not audit_mode else head)
+            clean_add = collect_clean_added_code(by_file, r_for_clean, cur_ref_clean, generated_globs=gen_globs) if by_file else ""
+            clean_mod = (
+                collect_clean_modified_code(
+                    by_file, r_for_clean, cur_ref_clean, generated_globs=gen_globs, ui_micro_edit_files=ui_micro
+                )
+                if by_file
+                else ""
+            )
+            repo_stack = detect_repo_stack(
+                repo,
+                scope_files=files or None,
+                reader=eff_reader,
+                ref=eff_ref,
+                diff_text=diff_text,
+                clean_added_code=clean_add,
+                clean_modified_code=clean_mod,
+            )
         active_stack = expand_stack_tags(repo_stack.get("stack_tags", []))
         strict_stack = True
     else:
@@ -1120,9 +1249,11 @@ def match_cases(
     primary_idx = index_path if index_path is not None else DEFAULT_INDEX_PATH
     entries = _load_index_entries(primary_idx, is_local_repo=False)
     if repo is not None:
-        for local_idx in resolve_repo_postmortem_indices(repo):
+        for local_idx in resolve_repo_postmortem_indices(repo, reader=eff_reader, ref=eff_ref):
             if local_idx.resolve() != primary_idx.resolve():
-                entries.extend(_load_index_entries(local_idx, is_local_repo=True))
+                entries.extend(
+                    _load_index_entries(local_idx, is_local_repo=True, reader=eff_reader, ref=eff_ref, repo=repo)
+                )
 
     # Deduplicate by ID, preferring repo-local overlay if identical ID exists
     deduped_by_id: Dict[str, Tuple[Dict[str, object], Path, bool]] = {}
@@ -1138,21 +1269,20 @@ def match_cases(
         normalized_entries.append((case, base_dir, is_local, meta))
         candidate_tags.update(meta["stack_tags"])  # type: ignore[arg-type]
 
-    # Merge repo extra_stack_tags + dep-derived tags when --repo is provided.
-    # When explicit --stack (stack_override) is passed without --files (or without narrowing to a
-    # monorepo sub-package), merge ONLY .pr-gate/config.json extra_stack_tags so sibling sub-packages'
-    # package.json dependencies never bleed across a multi-stack monorepo.
     if repo is not None:
         if stack_override and not files:
-            active_stack.update(_read_config_extra_stack_tags(repo, None))
+            active_stack.update(_read_config_extra_stack_tags(repo, None, reader=eff_reader, ref=eff_ref))
         else:
             if repo_stack is None:
-                repo_stack = detect_repo_stack(repo, scope_files=files or None)
+                repo_stack = detect_repo_stack(repo, scope_files=files or None, reader=eff_reader, ref=eff_ref)
             scoped_pkgs = repo_stack.get("scoped_packages") if isinstance(repo_stack, dict) else []
             if stack_override and not scoped_pkgs:
-                active_stack.update(_read_config_extra_stack_tags(repo, None))
+                active_stack.update(_read_config_extra_stack_tags(repo, None, reader=eff_reader, ref=eff_ref))
             else:
-                active_stack.update(_load_repo_extra_stack_tags(repo, repo_stack, candidate_tags))
+                active_stack.update(_load_repo_extra_stack_tags(repo, repo_stack, candidate_tags, reader=eff_reader, ref=eff_ref))
+
+    shard_key = (shard or "all").strip().upper()
+    shard_domains = SHARD_DOMAIN_MAP.get(shard_key)
 
     eligible_entries: List[Tuple[Dict[str, object], Path, bool, Dict[str, object]]] = []
     for case, base_dir, is_local, meta in normalized_entries:
@@ -1162,7 +1292,6 @@ def match_cases(
     if not eligible_entries:
         return []
 
-    # Compute small-corpus threshold on ACTIVE cases only so archiving old postmortems never triggers a recall cliff
     active_corpus_size = sum(1 for _, _, _, meta in normalized_entries if str(meta["status"]) == "active")
     prepared, token_df, pattern_df, total_docs = _prepare_case_index(eligible_entries)
 
@@ -1189,9 +1318,16 @@ def match_cases(
             total_corpus_size=active_corpus_size,
         )
         if s > 0:
-            case: Dict[str, object] = prep["case"]  # type: ignore[assignment]
-            base_dir: Path = prep["base_dir"]  # type: ignore[assignment]
-            meta: Dict[str, object] = prep["meta"]  # type: ignore[assignment]
+            case = prep["case"]  # type: ignore[assignment]
+            base_dir = prep["base_dir"]  # type: ignore[assignment]
+            is_local_case = bool(prep["is_local"])
+            meta = prep["meta"]  # type: ignore[assignment]
+            dom_s = str(case.get("domain", "")).lower()
+            if shard_domains is not None and dom_s in shard_domains:
+                s = round(s * 1.35, 2)
+                reasons = [f"shard:{shard_key}"] + list(reasons)
+            elif shard_domains is not None:
+                continue
             doc_rel = str(case.get("doc", ""))
             scored.append({
                 "id": str(case["id"]),
@@ -1205,6 +1341,9 @@ def match_cases(
                 "l1_check": str(case.get("l1_check", "")),
                 "doc_path": str((base_dir / doc_rel).resolve()) if doc_rel else "",
                 "reasons": reasons[:4],
+                "_base_dir": base_dir,
+                "_doc_rel": doc_rel,
+                "_is_local": is_local_case,
                 "_content_score": content_s,
                 "_non_broad_score": non_broad_s,
             })
@@ -1214,8 +1353,6 @@ def match_cases(
 
     scored.sort(key=lambda x: (-float(x["score"]), SEVERITY_RANK.get(str(x["severity"]), 9), str(x["id"])))
 
-    # Relative Top-1 quality cutoff with score cap: never pad Top-K with weak trailing distractors,
-    # and never wipe out genuine secondary bugs solely because Top-1 matched 3+ patterns.
     top1_score = float(scored[0]["score"])
     has_content_input = bool(diff_for_match.strip()) or bool(query_tokens) or bool(query_full_lower)
     min_floor = MIN_TOTAL_SCORE if has_content_input else MIN_FILE_ONLY_SCORE
@@ -1223,7 +1360,6 @@ def match_cases(
     pass1_cutoff = max(min_floor, eff_top1 * TOP1_RELATIVE_CUTOFF)
     backfill_cutoff = max(min_floor, top1_score * BACKFILL_RELATIVE_CUTOFF)
 
-    # Pass 1: Cluster-diversity priority (at most 1 seat per root-cause cluster)
     selected: List[Dict[str, object]] = []
     deferred_same_cluster: List[Dict[str, object]] = []
     seen_clusters: Set[str] = set()
@@ -1240,7 +1376,6 @@ def match_cases(
         if len(selected) >= top_k:
             break
 
-    # Pass 2: High-confidence same-cluster backfill if Pass 1 left empty Top-K slots
     if len(selected) < top_k and deferred_same_cluster:
         for item in deferred_same_cluster:
             if len(selected) >= top_k:
@@ -1251,14 +1386,20 @@ def match_cases(
             if item_score < backfill_cutoff:
                 continue
             if has_content_input:
-                # Require independently strong content score & non-broad score >= backfill_cutoff
                 if item_content < MIN_TOTAL_SCORE or item_non_broad < backfill_cutoff:
                     continue
             selected.append(item)
 
     for item in selected:
+        bdir = item.pop("_base_dir", None)
+        drel = str(item.pop("_doc_rel", ""))
+        isloc = bool(item.pop("_is_local", False))
         item.pop("_content_score", None)
         item.pop("_non_broad_score", None)
+        if isinstance(bdir, Path) and drel:
+            hint = _extract_fix_hint(bdir, drel, is_local_repo=isloc, reader=eff_reader, ref=eff_ref, repo=repo)
+            if hint:
+                item["fix_hint"] = hint
     return selected
 
 
@@ -1270,6 +1411,8 @@ def main() -> None:
     wt_group = ap.add_mutually_exclusive_group()
     wt_group.add_argument("--worktree", action="store_true", help="Include uncommitted working-tree changes")
     wt_group.add_argument("--no-worktree", action="store_true", help="Committed base...head diff only")
+    ap.add_argument("--audit-mode", action="store_true", help="Mode B strict read-only PR audit (forbids --worktree, requires resolvable SHA)")
+    ap.add_argument("--shard", choices=["A", "B", "C", "all"], default="all", help="Filter/prioritize matches for L2 shard A/B/C or all")
     ap.add_argument("--diff-file", default="", help="Read diff text directly from file (skips git diff subprocesses)")
     ap.add_argument("--keywords", nargs="*", default=[], help="Optional keywords for pre-coding lookup")
     ap.add_argument("--files", nargs="*", default=[], help="Optional target file paths for pre-coding lookup")
@@ -1281,6 +1424,10 @@ def main() -> None:
     ap.add_argument("--json", action="store_true", help="Output compact JSON")
     args = ap.parse_args()
 
+    if args.audit_mode and args.worktree:
+        print("ERROR: --audit-mode cannot be combined with --worktree.", file=sys.stderr)
+        sys.exit(2)
+
     diff_override: Optional[str] = None
     if args.diff_file:
         if args.diff_file == "-":
@@ -1288,7 +1435,6 @@ def main() -> None:
         else:
             diff_override = Path(args.diff_file).read_text(encoding="utf-8", errors="replace")
 
-    # Avoid unnecessary git subprocesses when direct inputs (--no-git / --diff-file / --files / --keywords+--stack) are given
     if args.no_git:
         repo: Optional[Path] = Path(args.repo).resolve() if args.repo else None
         if diff_override is None:
@@ -1301,24 +1447,33 @@ def main() -> None:
         repo = Path(".").resolve()
 
     idx_path = Path(args.index).resolve() if args.index else None
-    wt_flag: Optional[bool] = True if args.worktree else (False if args.no_worktree else None)
+    wt_flag: Optional[bool] = True if args.worktree else (False if (args.no_worktree or args.audit_mode) else None)
 
-    hits = match_cases(
-        repo,
-        args.base,
-        args.head,
-        args.keywords,
-        args.top,
-        index_path=idx_path,
-        stack_override=args.stack or None,
-        extra_files=args.files or None,
-        worktree=wt_flag,
-        include_graduated=args.include_graduated,
-        diff_text_override=diff_override,
-    )
+    try:
+        hits = match_cases(
+            repo,
+            args.base,
+            args.head,
+            args.keywords,
+            args.top,
+            index_path=idx_path,
+            stack_override=args.stack or None,
+            extra_files=args.files or None,
+            worktree=wt_flag,
+            include_graduated=args.include_graduated,
+            diff_text_override=diff_override,
+            audit_mode=args.audit_mode,
+            shard=args.shard,
+        )
+    except (RuntimeError, ValueError) as exc:
+        if args.json:
+            print(json.dumps({"status": "AUDIT_SHA_UNRESOLVED", "error": str(exc)}, indent=2, ensure_ascii=False))
+        else:
+            print(f"ERROR: {exc}", file=sys.stderr)
+        sys.exit(2)
 
     if args.json:
-        print(json.dumps({"matched_count": len(hits), "matches": hits}, indent=2, ensure_ascii=False))
+        print(json.dumps({"matched_count": len(hits), "shard": args.shard, "matches": hits}, indent=2, ensure_ascii=False))
         return
 
     if not hits:
@@ -1329,6 +1484,8 @@ def main() -> None:
     for h in hits:
         cl_str = f", cluster={h['cluster']}" if h.get("cluster") else ""
         print(f"  [{h['severity']}] {h['id']} (score={h['score']}, {h['domain']}{cl_str}): {h['one_liner']}")
+        if h.get("fix_hint"):
+            print(f"      fix_hint: {h['fix_hint']}")
         print(f"      reasons: {'; '.join(h['reasons'])}")
         print(f"      doc: {h['doc_path']}")
 
