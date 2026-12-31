@@ -79,6 +79,13 @@ python3 <skill>/scripts/add_postmortem.py --audit
 
 ## Changelog
 
+### v1.2.1 (2026-12-31)
+- **Curated 4 sanitized universal postmortems (`49 → 53` total)**:
+  - `PM-20261229-single-flight-follower-abort-race`: Race shared single-flight Promises against each follower's `AbortSignal` and re-check `signal?.aborted` immediately after `await` to prevent cancelled followers from executing stale cache writes or callbacks.
+  - `PM-20261231-giant-pr-legacy-component-patching`: Split orthogonal workstreams into vertical small PRs (`<=15` code files) and apply the Strangler Fig pattern (extract 0-UI pure state machines with invariant unit tests before thinly wiring `>500`-line legacy components).
+  - `PM-20261231-async-precheck-lock-snapshot-and-back-cancel`: Acquire a synchronous `Symbol` lock and freeze an immutable submission snapshot + per-item sequence BEFORE the first `await` (including form validation), disable editing/refresh controls across async precheck & multi-batch execution, and cancel pending submits on Back/step-switch/unmount.
+  - `PM-20261231-hidden-selector-onchange-semantic-split`: Classify composite/hidden selector `onChange` callbacks into `value_only` / `selection_switched` / `metadata_changed` so background balance/status refreshes never silently cancel pending submits or invalidate manual refreshes.
+
 ### v1.2.0 (2026-12-28)
 - **Dual-Mode Architecture (Mode A local self-gate + Mode B `--audit-mode --no-worktree` read-only PR audit)**:
   - Strictly isolates Mode B across all 15 disk-read call sites via `RepoReader(..., audit_mode=True)` (zero dirty-worktree leakage, zero local `.git/code-guard-*` cache trust, exit 2 on unresolved SHA or conflicting flags, `<untrusted_pr_content>` prompt-injection guard).

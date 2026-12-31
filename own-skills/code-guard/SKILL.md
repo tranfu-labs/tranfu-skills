@@ -6,9 +6,9 @@ description: >
   面向全栈/多语言扩展架构的代码全链路防错与渐进式错题进化底座（内置现代前端 React / Vue / Next.js / Svelte / Vite / Webpack / Monorepo + Node.js 后端 / PostgreSQL / Prisma / Redis 切片；其他语言与领域按需扩展 stacks/ 与 domains/ 切片，避免非目标仓库误触发）。
   覆盖双模入口（Mode A 本地自检 / Mode B 只读 PR 审计）、自动探栈分级（PRE/T0/T1/T2）、Pre → Mid（<1s 单文件护栏）→ Post（工作区感知 L1 + 声明式只读探针 + 用例级单测差集 + 有界自愈 + 零上下文分片 L2 + 三态浏览器契约）→ L3（单文件元数据无冲突协作 + 毕业制防臃肿）。
   Use when 准备编写、重构、优化或提交前端或 Node.js 全栈代码/PR，对指定 GitHub PR URL/`#编号`/`base...head` 执行只读深度审计，或要求“做好代码规范防嵌套”“用 code-guard / 错题本排查 PR”“沉淀新 Bug 进错题本”时触发。
-version: 1.2.0
+version: 1.2.1
 author: 06666666
-updated_at: 2026-12-28
+updated_at: 2026-12-31
 origin: own
 ---
 
