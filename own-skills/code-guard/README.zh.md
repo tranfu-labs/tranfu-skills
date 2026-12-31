@@ -79,6 +79,13 @@ python3 <skill>/scripts/add_postmortem.py --audit
 
 ## 更新说明
 
+### v1.2.1（2026-12-31）
+- **新增 4 张彻底脱敏的通用跨项目错题卡（公共库 `49 → 53` 条）**：
+  - `PM-20261229-single-flight-follower-abort-race`：共享 single-flight Promise 须与每个 follower 各自的 `AbortSignal` 竞速并在 `await` 后立即复检 `signal?.aborted`，防止已取消调用方仍拿到 leader 结果并写旧缓存或发回调。
+  - `PM-20261231-giant-pr-legacy-component-patching`：垂直拆分小 PR（`≤15` 非测代码文件），改动 `>500` 行老组件时按绞杀者原则先抽 0-UI 纯状态机并用不变量单测锁死再逐页薄接入。
+  - `PM-20261231-async-precheck-lock-snapshot-and-back-cancel`：含异步前置校验的提交入口须在首个 `await`（含表单校验）前同步占 `Symbol` 锁并深拷贝提交快照与条目代次，校验及多批执行期双层冻结编辑/刷新入口，点返回/切步/卸载主动取消挂起提交。
+  - `PM-20261231-hidden-selector-onchange-semantic-split`：隐藏或复合选择器的 `onChange` 回调须显式三分 `value_only` / `selection_switched` / `metadata_changed`，避免同对象后台状态刷新静默打断待发提交或作废手动刷新。
+
 ### v1.2.0（2026-12-28）
 - **升级双模统一架构（Mode A 本地推前自检 + Mode B `--audit-mode --no-worktree` 只读 PR 深度审计）**：
   - Mode B 通过强绑定 `RepoReader(..., audit_mode=True)` 封口全部 15 处读盘入口（工作区 0 修改、本地 `.git/code-guard-*` 状态 0 信任、缺 SHA 或互斥参数 exit 2、PR 描述与评论入 `<untrusted_pr_content>` 防注入）。
